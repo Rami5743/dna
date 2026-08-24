@@ -27,7 +27,7 @@ FALLBACK_LEVELS = {
     "chromosome", "arm", "region", "band", "subband", "tad", "cluster",
     "transcribed_region", "untranscribed_region", "segment", "start_site",
     "exon", "intron", "exonic_region", "non_exonic_region", "telomere",
-    "centromere", "enhancer", "silencer", "anchor", "cpg_island",
+    "centromere", "band", "enhancer", "silencer", "anchor", "cpg_island",
     "conserved_unassigned", "control_region", "no_function_region",
 }
 
@@ -78,8 +78,9 @@ def main(path):
     # 1. every container is tiled exactly once by its children.
     #    This is what caught the double-coverage bug, where a fold domain
     #    overran its subband and the next subband rewrote the same bases.
-    for tag in ("subband", "tad", "cluster", "transcribed_region", "segment",
-                "intron", "untranscribed_region", "non_exonic_region"):
+    for tag in ("region", "subband", "tad", "cluster", "transcribed_region",
+                "segment", "intron", "untranscribed_region",
+                "non_exonic_region"):
         res = [tiles(n) for n in root.iter(tag)]
         res = [r for r in res if r is not None]
         check(f"{tag} tiled exactly once by children",

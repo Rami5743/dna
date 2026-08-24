@@ -56,8 +56,7 @@ They are what make the hierarchy well defined.
 chromosome
   arm
     region                    numbering tier only, no content
-      band
-        subband
+      subband                 the address, at the 850-band resolution
           [tad]               fold domain; only if a TAD track is supplied
             [cluster]         partial level; only where a cluster exists
               transcribed_region | segment
@@ -69,6 +68,21 @@ chromosome
               untranscribed_region
                   [same relevance split]
 ```
+
+**The band level was removed.** It was a name, not a level. Two measurements
+decided it. First, seven of chromosome 7's eighteen bands hold exactly one
+subband, so the pair was one interval written twice — a row that opens to
+reveal a copy of itself. Second, the band we were deriving by truncating the
+subband name at the dot is not the band of the standard: the real 400-band
+table keeps two-level names near the centromere (`7p11.2`, `7q11.2`), so our
+band tier matched neither the data nor the convention. The band name is kept
+as an attribute of the subband, so nothing is lost but the row.
+
+The standard's resolution levels — 400, 550, 850, 1200 bands — were checked
+and nest perfectly: every boundary of a coarser level is a boundary of every
+finer one. So a coarser tier can be reinstated from the table at any time,
+correctly, if it is ever wanted. It should not be derived by truncating a
+name.
 
 The bracketed level under an intron and an untranscribed region is the
 **relevance split**. Those two used to be leaves: the file said "18

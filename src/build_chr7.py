@@ -710,7 +710,6 @@ TYPE_NOTE_OF = {
     "telomere": ("telomere",),
     "centromere": ("centromere",),
     "region": ("region",),
-    "band": ("band",),
     "subband": ("subband_empty",),
     "tad": ("tad",),
     "cluster": ("cluster",),
@@ -724,7 +723,7 @@ TYPE_NOTE_OF = {
                 "control_in_exon", "none_found"),
 }
 
-LEVEL_ORDER = ["chromosome", "arm", "region", "band", "subband", "tad",
+LEVEL_ORDER = ["chromosome", "arm", "region", "subband", "tad",
                "cluster", "transcribed_region", "untranscribed_region",
                "segment", "start_site", "exon", "intron", "exonic_region",
                "non_exonic_region", "enhancer", "silencer", "anchor",
@@ -1205,7 +1204,7 @@ def main():
         Every coordinate here comes from those files. Nothing is estimated.
 
         HIERARCHY
-          chromosome > arm > region > band > subband > [tad] > [cluster]
+          chromosome > arm > region > subband > [tad] > [cluster]
             > transcribed_region > exonic_region | non_exonic_region
             > untranscribed_region
 
@@ -1276,143 +1275,140 @@ def main():
                        numbering="from centromere outward",
                        note=TN("region"))
 
-                band_order = sorted(
-                    bands, key=lambda b: min(sb["start"] for sb in bands[b])
-                )
-                for band in band_order:
-                    subs = sorted(bands[band], key=lambda x: x["start"])
-                    w.open("band", id=f"7{arm}{band}",
-                           start=subs[0]["start"], end=subs[-1]["end"],
-                           stain=subs[0]["stain"],
-                           note=TN("band"))
+                # The band level is gone. It was a name, not a level: seven of
+                # chromosome 7's eighteen bands hold exactly one subband, so
+                # the pair was one interval written twice, and the band we
+                # derived by truncating the subband name was not the band of
+                # the standard anyway. The name is kept as an attribute of the
+                # subband, so nothing is lost - only a row.
+                for band, sb in sorted(
+                        ((b, sb) for b in bands for sb in bands[b]),
+                        key=lambda t: t[1]["start"]):
+                    sb_lo = max(sb["start"], cur)
+                    sub_trs = [t for t in trs
+                               if sb["start"] <= t["start"] < sb["end"]
+                               and t["start"] >= cur]
+                    sub_tads = sorted(
+                        (t for t in tads
+                         if sb["start"] <= t["start"] < sb["end"]
+                         and t["end"] > cur),
+                        key=lambda t: t["start"])
 
-                    for sb in subs:
-                        sb_lo = max(sb["start"], cur)
-                        sub_trs = [t for t in trs
-                                   if sb["start"] <= t["start"] < sb["end"]
-                                   and t["start"] >= cur]
-                        sub_tads = sorted(
-                            (t for t in tads
-                             if sb["start"] <= t["start"] < sb["end"]
-                             and t["end"] > cur),
-                            key=lambda t: t["start"])
-
-                        if sb_lo >= sb["end"] and not sub_trs and not sub_tads:
-                            # entirely swallowed by content that overran from
-                            # the previous subband
-                            w.leaf("subband", id=sb["name"], start=sb["start"],
-                                   end=sb["end"], stain=sb["stain"],
-                                   written="false",
-                                   note=TN("subband_empty"))
-                            continue
-
-                        w.open("subband", id=sb["name"], start=sb["start"],
+                    if sb_lo >= sb["end"] and not sub_trs and not sub_tads:
+                        # entirely swallowed by content that overran from
+                        # the previous subband
+                        w.leaf("subband", id=sb["name"], start=sb["start"],
                                end=sb["end"], stain=sb["stain"],
-                               content_start=sb_lo if sb_lo != sb["start"] else None,
-                               content_end=(min(sb["end"], content_hi)
-                                            if min(sb["end"], content_hi) != sb["end"]
-                                            else None))
+                               written="false",
+                               note=TN("subband_empty"))
+                        continue
 
-                        if not sub_tads and args.tads:
-                            w.comment("No fold domain starts in this subband; "
-                                      "transcribed and untranscribed regions "
-                                      "attach directly.")
-                        elif not sub_tads:
-                            w.comment("No TAD track supplied, so the fold "
-                                      "level is absent and regions attach "
-                                      "directly to the subband.")
+                    w.open("subband", id=sb["name"], band=f"7{arm}{band}",
+                           start=sb["start"], end=sb["end"], stain=sb["stain"],
+                           content_start=sb_lo if sb_lo != sb["start"] else None,
+                           content_end=(min(sb["end"], content_hi)
+                                        if min(sb["end"], content_hi) != sb["end"]
+                                        else None))
 
-                        # walk forward from the shared cursor
-                        cur = max(cur, sb["start"])
-                        for td in sub_tads:
-                            tlo, thi = max(td["start"], cur), td["end"]
-                            if thi <= tlo:
-                                continue
-                            # anything starting before this domain
-                            gap = [t for t in sub_trs if cur <= t["start"] < tlo]
-                            if tlo > cur:
-                                cur = emit_span(w, cur, tlo, gap, idxs,
-                                                exon_lookup)
-                                tlo = max(tlo, cur)
-                            inside = [t for t in sub_trs
-                                      if tlo <= t["start"] < td["end"]]
-                            mem = [g for t in inside for g in t["members"]]
-                            cl = find_clusters(mem)
-                            claimed = {g["id"] for _, gs in cl for g in gs}
+                    if not sub_tads and args.tads:
+                        w.comment("No fold domain starts in this subband; "
+                                  "transcribed and untranscribed regions "
+                                  "attach directly.")
+                    elif not sub_tads:
+                        w.comment("No TAD track supplied, so the fold "
+                                  "level is absent and regions attach "
+                                  "directly to the subband.")
 
-                            # a region assigned here by its first base may run
-                            # past the boundary. Report the extent actually
-                            # written, not the boundary from the input file.
-                            reach = max((t["end"] for t in inside),
-                                        default=thi)
-                            over = max(0, reach - thi)
-                            thi = max(thi, reach)
-
-                            w.open("tad", start=tlo, end=thi,
-                                   declared_end=td["end"] if over else None,
-                                   overrun_bases=over or None,
-                                   note=join_notes(
-                                       TN("tad"),
-                                       "A transcribed region assigned here by "
-                                       "its first base runs past the boundary, "
-                                       "so the domain as written extends "
-                                       "further than the input declared. That "
-                                       "is the first-base rule showing "
-                                       "through; it happens to a few percent "
-                                       "of regions." if over else None))
-                            if cl:
-                                # cluster is a partial level: only the
-                                # transcribed regions whose members belong to
-                                # it move inside, and the run they occupy is
-                                # emitted there in coordinate order
-                                for cname, gs in cl:
-                                    ids = {x["id"] for x in gs}
-                                    part = [t for t in inside
-                                            if any(g["id"] in ids
-                                                   for g in t["members"])]
-                                    if not part:
-                                        continue
-                                    clo = min(t["start"] for t in part)
-                                    chi = max(t["end"] for t in part)
-                                    if clo > cur:
-                                        cur = emit_span(
-                                            w, cur, clo,
-                                            [t for t in inside
-                                             if cur <= t["start"] < clo
-                                             and not any(g["id"] in claimed
-                                                         for g in t["members"])],
-                                            idxs, exon_lookup)
-                                    w.open("cluster", id=cname,
-                                           members=len(gs), start=clo, end=chi,
-                                           partial_level="true",
-                                           note=TN("cluster"))
-                                    cur = emit_span(w, max(cur, clo), chi,
-                                                    part, idxs, exon_lookup)
-                                    w.close("cluster")
-                                rest = [t for t in inside
-                                        if t["start"] >= cur
-                                        and not any(g["id"] in claimed
-                                                    for g in t["members"])]
-                                cur = emit_span(w, cur, thi, rest, idxs,
-                                                exon_lookup)
-                            else:
-                                cur = emit_span(w, tlo, thi, inside, idxs,
-                                                exon_lookup)
-                            w.close("tad")
-
-                        # whatever is left of the subband after the last domain
-                        sb_hi = min(sb["end"], content_hi)
-                        tail = [t for t in sub_trs if t["start"] >= cur]
-                        if cur < sb_hi or tail:
-                            cur = emit_span(w, cur, sb_hi, tail, idxs,
+                    # walk forward from the shared cursor
+                    cur = max(cur, sb["start"])
+                    for td in sub_tads:
+                        tlo, thi = max(td["start"], cur), td["end"]
+                        if thi <= tlo:
+                            continue
+                        # anything starting before this domain
+                        gap = [t for t in sub_trs if cur <= t["start"] < tlo]
+                        if tlo > cur:
+                            cur = emit_span(w, cur, tlo, gap, idxs,
                                             exon_lookup)
-                        if cur > sb["end"]:
-                            w.leaf("boundary_note", content_end=cur,
-                                   overrun_bases=cur - sb["end"],
-                                   note=TN("boundary_note"))
+                            tlo = max(tlo, cur)
+                        inside = [t for t in sub_trs
+                                  if tlo <= t["start"] < td["end"]]
+                        mem = [g for t in inside for g in t["members"]]
+                        cl = find_clusters(mem)
+                        claimed = {g["id"] for _, gs in cl for g in gs}
 
-                        w.close("subband")
-                    w.close("band")
+                        # a region assigned here by its first base may run
+                        # past the boundary. Report the extent actually
+                        # written, not the boundary from the input file.
+                        reach = max((t["end"] for t in inside),
+                                    default=thi)
+                        over = max(0, reach - thi)
+                        thi = max(thi, reach)
+
+                        w.open("tad", start=tlo, end=thi,
+                               declared_end=td["end"] if over else None,
+                               overrun_bases=over or None,
+                               note=join_notes(
+                                   TN("tad"),
+                                   "A transcribed region assigned here by "
+                                   "its first base runs past the boundary, "
+                                   "so the domain as written extends "
+                                   "further than the input declared. That "
+                                   "is the first-base rule showing "
+                                   "through; it happens to a few percent "
+                                   "of regions." if over else None))
+                        if cl:
+                            # cluster is a partial level: only the
+                            # transcribed regions whose members belong to
+                            # it move inside, and the run they occupy is
+                            # emitted there in coordinate order
+                            for cname, gs in cl:
+                                ids = {x["id"] for x in gs}
+                                part = [t for t in inside
+                                        if any(g["id"] in ids
+                                               for g in t["members"])]
+                                if not part:
+                                    continue
+                                clo = min(t["start"] for t in part)
+                                chi = max(t["end"] for t in part)
+                                if clo > cur:
+                                    cur = emit_span(
+                                        w, cur, clo,
+                                        [t for t in inside
+                                         if cur <= t["start"] < clo
+                                         and not any(g["id"] in claimed
+                                                     for g in t["members"])],
+                                        idxs, exon_lookup)
+                                w.open("cluster", id=cname,
+                                       members=len(gs), start=clo, end=chi,
+                                       partial_level="true",
+                                       note=TN("cluster"))
+                                cur = emit_span(w, max(cur, clo), chi,
+                                                part, idxs, exon_lookup)
+                                w.close("cluster")
+                            rest = [t for t in inside
+                                    if t["start"] >= cur
+                                    and not any(g["id"] in claimed
+                                                for g in t["members"])]
+                            cur = emit_span(w, cur, thi, rest, idxs,
+                                            exon_lookup)
+                        else:
+                            cur = emit_span(w, tlo, thi, inside, idxs,
+                                            exon_lookup)
+                        w.close("tad")
+
+                    # whatever is left of the subband after the last domain
+                    sb_hi = min(sb["end"], content_hi)
+                    tail = [t for t in sub_trs if t["start"] >= cur]
+                    if cur < sb_hi or tail:
+                        cur = emit_span(w, cur, sb_hi, tail, idxs,
+                                        exon_lookup)
+                    if cur > sb["end"]:
+                        w.leaf("boundary_note", content_end=cur,
+                               overrun_bases=cur - sb["end"],
+                               note=TN("boundary_note"))
+
+                    w.close("subband")
                 w.close("region")
 
             if arm == "q":

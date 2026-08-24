@@ -10,8 +10,8 @@ a common term was deliberately avoided, the reason is given.
 | `chromosome` | chromosome | כרומוזום |
 | `arm` | arm | זרוע |
 | `region` | region (numbering tier) | אזור |
-| `band` | band | פס |
-| `subband` | subband | תת-פס |
+| `band` | band | פס — no longer a level; an attribute of the subband |
+| `subband` | subband | תת-פס — the address, at 850-band resolution |
 | `tad` | fold domain | מובלעת קיפול |
 | `cluster` | cluster | אשכול |
 | `transcribed_region` | transcribed region | אזור מועתק |
