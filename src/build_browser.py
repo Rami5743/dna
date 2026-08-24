@@ -422,14 +422,16 @@ def main():
 
     src = os.path.basename(args.xml)
     sub = "%s · %s צמתים · רזולוציה: אזור אקסוני" % (src, "{:,}".format(n))
-    if "SYNTHETIC" in raw[:4000].upper():
-        sub = "⚠ נתונים סינתטיים, לא כרומוזום אמיתי · " + sub
+    synthetic = "SYNTHETIC" in raw[:4000].upper()
+    if synthetic:
+        sub = "⚠ נתונים סינתטיים · " + sub
     elif 'est="true"' in raw:
         sub += " · ◇ = מספר משוער"
 
     tpl = open(TEMPLATE, encoding="utf-8").read()
     data = json.dumps(node, ensure_ascii=False, separators=(",", ":"))
-    meta = json.dumps({"subtitle": sub, "source": src}, ensure_ascii=False)
+    meta = json.dumps({"subtitle": sub, "source": src,
+                       "synthetic": synthetic}, ensure_ascii=False)
     out = (tpl.replace("__TITLE__", html.escape(title))
               .replace("__DATA__", data.replace("</", "<\\/"))
               .replace("__META__", meta.replace("</", "<\\/")))

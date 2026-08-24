@@ -114,7 +114,16 @@ python3 src/build_browser.py --xml examples/chr7_hierarchy_handwritten.xml \
 ```
 
 Open the result by double-clicking it. No server, no network, no
-dependencies. It reads either dialect — the hand-written sample and the
+dependencies - and no Python needed to read one, which is why the built
+pages are committed rather than left to be generated:
+
+| file | what it is |
+|---|---|
+| `examples/chr7_browser.html` | chromosome 7 from the hand-written sample. Real landmarks, coordinates marked as estimates where they are estimates |
+| `examples/DEMO_synthetic_browser_NOT_real_data.html` | the same interface at full scale, 3,400 nodes. **The coordinates in it are random.** It carries a red strip saying so |
+
+Regenerate both whenever the generator, the labels or the template change -
+a stale committed page is worse than none. It reads either dialect — the hand-written sample and the
 generator's output — and stops at exonic-region resolution, as the XML does.
 
 Every row is an interval of bases. Tags that describe an interval rather

@@ -158,6 +158,12 @@ short time window, the alternation is clean — but that object is not what
 the file describes. If the browser ever offers a "single cell" view, this is
 the distinction it turns on.
 
+**Built pages are committed.** Whoever reads this may have no Python. The
+HTML in `examples/` is therefore part of the repository, not a build
+artifact, and it has to be rebuilt and committed in the same change as any
+edit to the generator, the labels, the notes or the template. A page that
+disagrees with the code that made it is worse than no page.
+
 **Sanity checks catch real bugs.** Several errors here were found by
 checking that children tile their parent exactly once, and that a segment's
 first exon touches its start point. Keep those checks.
