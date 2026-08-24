@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root{
+    --bg:#faf9f7; --panel:#fff; --ink:#1c1a17; --mut:#6f6a63; --faint:#9a948c;
+    --line:#e3ded6; --line2:#efeae2;
+    --sel:#e8efdd; --selbar:#5f7a3a; --hov:#f2efe9;
+    --accent:#5f7a3a; --warn:#8a5a1a; --warnbg:#fdf6e8;
+    --transcribed:#5f7a3a; --untranscribed:#9a948c; --exon:#3f6ea6;
+    --addr:#8b7355;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{
+      --bg:#171614; --panel:#1e1d1a; --ink:#e9e5de; --mut:#a29c92; --faint:#7c766c;
+      --line:#332f2a; --line2:#282521;
+      --sel:#2b3322; --selbar:#9ec46a; --hov:#242220;
+      --accent:#9ec46a; --warn:#d9a961; --warnbg:#2a2318;
+      --transcribed:#9ec46a; --untranscribed:#7c766c; --exon:#78aade;
+      --addr:#b39f83;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:"Assistant","Rubik","Segoe UI","Noto Sans Hebrew",Arial,sans-serif;
+    font-size:15px; line-height:1.6; overflow:hidden;
+  }
+
+  /* ---------- header ---------- */
+  header{
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:9px 16px; border-bottom:1px solid var(--line);
+    background:var(--panel);
+  }
+  header h1{font-size:15px; font-weight:600; margin:0; letter-spacing:.2px}
+  header .sub{font-size:12.5px; color:var(--mut); unicode-bidi:isolate}
+  header .spacer{flex:1}
+  .srch{position:relative}
+  .srch input{
+    font:inherit; font-size:13px; padding:5px 10px; width:210px;
+    border:1px solid var(--line); border-radius:6px;
+    background:var(--bg); color:var(--ink);
+  }
+  .srch input:focus{outline:2px solid var(--accent); outline-offset:-1px}
+  .results{
+    position:absolute; top:calc(100% + 4px); inset-inline-start:0; width:340px;
+    max-height:340px; overflow:auto; z-index:20;
+    background:var(--panel); border:1px solid var(--line); border-radius:8px;
+    box-shadow:0 8px 24px rgba(0,0,0,.14); display:none;
+  }
+  .results.on{display:block}
+  .results div{padding:6px 10px; cursor:pointer; font-size:13px; border-bottom:1px solid var(--line2)}
+  .results div:last-child{border-bottom:0}
+  .results div:hover{background:var(--hov)}
+  .results .t{color:var(--mut); font-size:11.5px; margin-inline-end:6px}
+  .btn{
+    font:inherit; font-size:12.5px; padding:4px 10px; cursor:pointer;
+    border:1px solid var(--line); border-radius:6px;
+    background:var(--bg); color:var(--mut);
+  }
+  .btn:hover{background:var(--hov); color:var(--ink)}
+
+  /* ---------- split ---------- */
+  main{display:flex; height:calc(100% - 47px)}
+  #tree{
+    width:42%; min-width:240px; overflow:auto; padding:8px 0 60px;
+    background:var(--panel); border-inline-start:1px solid var(--line);
+  }
+  #grip{
+    width:5px; cursor:col-resize; background:transparent; flex:none;
+    border-inline-start:1px solid var(--line);
+  }
+  #grip:hover{background:var(--line)}
+  #info{flex:1; overflow:auto; padding:22px 26px 80px; min-width:280px}
+
+  /* ---------- tree ---------- */
+  .row{
+    display:flex; align-items:baseline; gap:7px; cursor:pointer;
+    padding:2px 12px 2px 8px; white-space:nowrap; position:relative;
+  }
+  .row:hover{background:var(--hov)}
+  .row.sel{background:var(--sel)}
+  .row.sel::before{
+    content:""; position:absolute; inset-block:0; inset-inline-start:0;
+    width:3px; background:var(--selbar);
+  }
+  .arrow{
+    flex:none; width:14px; text-align:center; color:var(--faint);
+    font-size:10px; user-select:none;
+  }
+  .arrow.leaf{opacity:.28}
+  .ty{color:var(--mut); font-size:12px; flex:none}
+  .nm{font-weight:600; font-size:13.5px; unicode-bidi:isolate}
+  .sz{color:var(--faint); font-size:11.5px; margin-inline-start:auto; padding-inline-start:12px}
+  .row.addr .nm{color:var(--addr)}
+  .row.tr .nm{color:var(--transcribed)}
+  .row.ex .nm{color:var(--exon)}
+  .row.ut .nm{color:var(--untranscribed)}
+  .row.trunc{opacity:.62; font-style:italic}
+  .est{color:var(--warn); font-size:10px; flex:none}
+  .kids{display:none}
+  .kids.open{display:block}
+
+  /* ---------- info panel ---------- */
+  .crumb{font-size:12px; color:var(--mut); margin-bottom:10px}
+  .crumb{unicode-bidi:isolate}
+  .crumb span{cursor:pointer; unicode-bidi:isolate}
+  .crumb span:hover{color:var(--accent); text-decoration:underline}
+  .crumb i{font-style:normal; color:var(--faint); margin:0 5px}
+  .htype{
+    display:inline-block; font-size:12px; color:var(--panel);
+    background:var(--mut); padding:1px 9px; border-radius:11px;
+    vertical-align:middle; margin-inline-end:9px;
+  }
+  h2.hname{font-size:24px; margin:0 0 4px; font-weight:600; display:inline-block; vertical-align:middle; unicode-bidi:isolate}
+  .hsize{color:var(--mut); font-size:13.5px; margin-bottom:18px}
+
+  .sect{
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; padding:16px 18px; margin-bottom:16px;
+  }
+  .sect > h3{
+    font-size:12px; font-weight:700; letter-spacing:.6px; color:var(--mut);
+    margin:0 0 10px; text-transform:none;
+  }
+  .sect p{margin:0 0 10px}
+  .sect p:last-child{margin-bottom:0}
+  .holds{color:var(--mut); font-size:13.5px; border-top:1px solid var(--line2); padding-top:9px; margin-top:11px}
+
+  table.facts{border-collapse:collapse; width:100%; font-size:13.5px}
+  table.facts td{padding:4px 0; vertical-align:top; border-bottom:1px solid var(--line2)}
+  table.facts tr:last-child td{border-bottom:0}
+  table.facts td.k{color:var(--mut); width:38%; padding-inline-end:12px}
+  table.facts td.v{font-variant-numeric:tabular-nums}
+
+  .note{border-inline-start:2px solid var(--line); padding-inline-start:11px; margin:10px 0; font-size:13.5px}
+  .note b{display:block; font-size:11.5px; color:var(--mut); font-weight:600; margin-bottom:1px}
+  .src{display:block; text-align:left}
+  .untr{display:block; font-size:11px; color:var(--warn); margin-top:2px}
+
+  .bar{height:9px; background:var(--line2); border-radius:5px; position:relative; overflow:hidden; margin:5px 0 3px}
+  .bar i{position:absolute; inset-block:0; background:var(--accent); min-width:2px; border-radius:5px}
+  .barlbl{font-size:11.5px; color:var(--mut); display:flex; justify-content:space-between}
+
+  .chips{display:flex; flex-wrap:wrap; gap:6px; margin-top:4px}
+  .chip{
+    font-size:12px; border:1px solid var(--line); border-radius:20px;
+    padding:2px 10px; cursor:pointer; color:var(--mut); background:var(--bg);
+  }
+  .chip:hover{border-color:var(--accent); color:var(--accent)}
+  .chip b{color:var(--ink); font-weight:600}
+
+  .el{border-bottom:1px solid var(--line2); padding:8px 0}
+  .el:last-child{border-bottom:0}
+  .el .top{display:flex; align-items:baseline; gap:8px; flex-wrap:wrap}
+  .el .en{font-weight:600; font-size:13.5px}
+  .el .eq{font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums}
+  .el .ex{font-size:12.5px; color:var(--mut); margin-top:2px}
+  .grp{margin-bottom:14px}
+  .grp:last-child{margin-bottom:0}
+  .grp > h4{font-size:12.5px; margin:0 0 2px; font-weight:700; color:var(--ink)}
+  .grp > .gd{font-size:12px; color:var(--mut); margin-bottom:4px}
+
+  .warn{
+    background:var(--warnbg); border:1px solid var(--line);
+    border-inline-start:3px solid var(--warn);
+    border-radius:8px; padding:11px 14px; margin-bottom:16px;
+    font-size:13px; color:var(--ink);
+  }
+  .warn b{color:var(--warn)}
+  .empty{color:var(--mut); font-size:13.5px}
+  kbd{
+    font:inherit; font-size:11px; border:1px solid var(--line);
+    border-bottom-width:2px; border-radius:4px; padding:0 4px; color:var(--mut);
+  }
+  @media (max-width:780px){
+    main{flex-direction:column}
+    #tree{width:100%; height:44%; border-inline-start:0; border-bottom:1px solid var(--line)}
+    #grip{display:none}
+    #info{padding:16px}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>__TITLE__</h1>
+  <div class="sub" id="hsub"></div>
+  <div class="spacer"></div>
+  <div class="srch">
+    <input id="q" type="search" placeholder="חיפוש לפי שם או סוג…" autocomplete="off">
+    <div class="results" id="res"></div>
+  </div>
+  <button class="btn" id="collapse">כווץ הכול</button>
+</header>
+
+<main>
+  <section id="tree" role="tree" aria-label="עץ הכרומוזום"></section>
+  <div id="grip"></div>
+  <section id="info" aria-live="polite"></section>
+</main>
+
+<script>
+const DATA = __DATA__;
+const META = __META__;
+
+/* ---------- index the tree ---------- */
+const ALL = [];
+(function index(n, parent, depth){
+  n._p = parent; n._d = depth; n._i = ALL.length; ALL.push(n);
+  (n.kids||[]).forEach(k => index(k, n, depth+1));
+})(DATA, null, 0);
+
+const CHRLEN = DATA.len || (DATA.e - DATA.s) || null;
+
+/* ---------- formatting ---------- */
+const nf = new Intl.NumberFormat('he-IL');
+function num(n){ return nf.format(n); }
+function shortbp(n){
+  if(n == null) return '';
+  if(n >= 1e6) return (n/1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/,'') + 'M';
+  if(n >= 1e3) return (n/1e3).toFixed(n >= 1e4 ? 0 : 1).replace(/\.0$/,'') + 'K';
+  return String(n);
+}
+function longbp(n){
+  if(n == null) return '';
+  let s = num(n) + ' בסיסים';
+  if(n >= 1e6) s += ' (כ־' + (n/1e6).toFixed(1).replace(/\.0$/,'') + ' מיליון)';
+  else if(n >= 1e4) s += ' (כ־' + Math.round(n/1e3) + ' אלף)';
+  return s;
+}
+function pct(part, whole){
+  if(!whole || part == null) return null;
+  const p = part / whole * 100;
+  if(p >= 10) return p.toFixed(0) + '%';
+  if(p >= 1)  return p.toFixed(1) + '%';
+  if(p >= 0.01) return p.toFixed(2) + '%';
+  return 'פחות מ־0.01%';
+}
+function esc(s){
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+/* ---------- row colour class by type ---------- */
+const CLS = {
+  chromosome:'addr', arm:'addr', region:'addr', band:'addr', subband:'addr',
+  transcribed_region:'tr', segment:'tr', cluster:'tr', tad:'tr',
+  exon:'ex', exonic_region:'ex',
+  untranscribed_region:'ut', non_exonic_region:'ut', intron:'ut',
+  truncated:'trunc'
+};
+
+/* ---------- build the tree lazily ---------- */
+const treeEl = document.getElementById('tree');
+
+function makeRow(n){
+  const wrap = document.createElement('div');
+  const row  = document.createElement('div');
+  row.className = 'row ' + (CLS[n.t] || '');
+  row.style.paddingInlineStart = (6 + n._d * 15) + 'px';
+  row.tabIndex = -1;
+  row.dataset.i = n._i;
+
+  const has = (n.kids || []).length > 0;
+  const a = document.createElement('span');
+  a.className = 'arrow' + (has ? '' : ' leaf');
+  a.textContent = has ? '◂' : '·';
+  row.appendChild(a);
+
+  const ty = document.createElement('span');
+  ty.className = 'ty'; ty.textContent = n.he;
+  row.appendChild(ty);
+
+  if(n.nm){
+    const nm = document.createElement('span');
+    nm.className = 'nm'; nm.textContent = n.nm;
+    row.appendChild(nm);
+  }
+  if(n.est){
+    const e = document.createElement('span');
+    e.className = 'est'; e.textContent = '◇'; e.title = 'המספרים כאן הם הערכה';
+    row.appendChild(e);
+  }
+  if(n.len != null){
+    const sz = document.createElement('span');
+    sz.className = 'sz'; sz.textContent = shortbp(n.len);
+    row.appendChild(sz);
+  }
+
+  const kids = document.createElement('div');
+  kids.className = 'kids';
+
+  row.addEventListener('click', ev => {
+    select(n);
+    if(has && ev.target === a) toggle(n);
+  });
+  row.addEventListener('dblclick', () => has && toggle(n));
+
+  wrap.appendChild(row); wrap.appendChild(kids);
+  n._row = row; n._kids = kids; n._arrow = a; n._built = false;
+  return wrap;
+}
+
+function build(n){
+  if(n._built) return;
+  n._built = true;
+  (n.kids || []).forEach(k => n._kids.appendChild(makeRow(k)));
+}
+function isOpen(n){ return n._kids && n._kids.classList.contains('open'); }
+function open(n){
+  if(!(n.kids || []).length) return;
+  build(n); n._kids.classList.add('open'); n._arrow.textContent = '▾';
+}
+function close(n){
+  if(!n._kids) return;
+  n._kids.classList.remove('open'); n._arrow.textContent = '◂';
+}
+function toggle(n){ isOpen(n) ? close(n) : open(n); }
+function reveal(n){
+  const chain = [];
+  for(let p = n._p; p; p = p._p) chain.unshift(p);
+  chain.forEach(open);
+}
+
+/* ---------- selection ---------- */
+let cur = null;
+function select(n, scroll){
+  if(cur && cur._row) cur._row.classList.remove('sel');
+  cur = n;
+  reveal(n);
+  if(n._row){
+    n._row.classList.add('sel');
+    n._row.focus({preventScroll:true});
+    if(scroll) n._row.scrollIntoView({block:'center'});
+  }
+  renderInfo(n);
+}
+
+/* ---------- info panel ---------- */
+const infoEl = document.getElementById('info');
+
+function factRows(list){
+  if(!list || !list.length) return '';
+  return '<table class="facts">' + list.map(f =>
+    '<tr><td class="k">' + esc(f[0]) + '</td><td class="v">' + esc(f[1]) + '</td></tr>'
+  ).join('') + '</table>';
+}
+function notesHtml(list){
+  if(!list || !list.length) return '';
+  return list.map(nt => {
+    const en = nt[2] === 'en';
+    return '<div class="note">' + (nt[0] ? '<b>' + esc(nt[0]) + '</b>' : '') +
+      (en ? '<span class="src" dir="ltr">' + esc(nt[1]) + '</span>' +
+            '<span class="untr">כתוב כך בקובץ, ואין לו תרגום בטבלת המונחים</span>'
+          : esc(nt[1])) + '</div>';
+  }).join('');
+}
+
+function renderInfo(n){
+  const P = [];
+
+  /* breadcrumb */
+  const chain = [];
+  for(let p = n._p; p; p = p._p) chain.unshift(p);
+  if(chain.length){
+    P.push('<div class="crumb">' + chain.map(c =>
+      '<span data-go="' + c._i + '"><bdi>' + esc(c.nm || c.he) + '</bdi></span>'
+    ).join('<i>‹</i>') + '</div>');
+  }
+
+  /* title */
+  P.push('<div><span class="htype">' + esc(n.he) + '</span>' +
+         '<h2 class="hname"><bdi>' + esc(n.nm || n.he) + '</bdi></h2></div>');
+
+  const bits = [];
+  if(n.s != null && n.e != null) bits.push('בסיסים ' + num(n.s) + '–' + num(n.e));
+  if(n.len != null) bits.push(longbp(n.len));
+  if(n.est) bits.push('◇ מספרים משוערים');
+  P.push('<div class="hsize">' + (bits.length ? esc(bits.join(' · ')) : 'הקובץ אינו נוקב בטווח עבור צומת זה') + '</div>');
+
+  if(n.est){
+    P.push('<div class="warn"><b>המספרים כאן הם הערכה.</b> הקובץ מסמן אותם ' +
+           'במפורש כהערכה ולא כנתון שנשלף ממקור. יש להתייחס אליהם כסדר גודל.</div>');
+  }
+
+  /* where it sits */
+  if(n.s != null && n.e != null && CHRLEN){
+    let h = '<div class="sect"><h3>איפה זה יושב</h3>';
+    h += '<div class="bar"><i style="inset-inline-start:' + (n.s / CHRLEN * 100) +
+         '%;width:' + Math.max(n.len / CHRLEN * 100, 0.25) + '%"></i></div>' +
+         '<div class="barlbl"><span>תחילת הכרומוזום</span><span>' +
+         (pct(n.len, CHRLEN) || '') + ' מהכרומוזום</span><span>סופו</span></div>';
+    const p = n._p;
+    if(p && p.s != null && p.e != null && p.len){
+      h += '<div style="margin-top:12px"><div class="bar"><i style="inset-inline-start:' +
+           ((n.s - p.s) / p.len * 100) + '%;width:' +
+           Math.max(n.len / p.len * 100, 0.25) + '%"></i></div>' +
+           '<div class="barlbl"><span>בתוך ' + esc(p.he + ' ' + (p.nm || '')) +
+           '</span><span>' + (pct(n.len, p.len) || '') + ' ממנו</span></div></div>';
+    }
+    h += '</div>';
+    P.push(h);
+  }
+
+  /* section 1 - what this KIND of object is */
+  P.push('<div class="sect"><h3>מהו ' + esc(n.he) + '</h3>' +
+         '<p>' + esc(n.what) + '</p>' +
+         (n.holds ? '<div class="holds">' + esc(n.holds) + '</div>' : '') +
+         '</div>');
+
+  /* section 2 - this particular object */
+  let s2 = '<div class="sect"><h3>האובייקט הזה</h3>';
+  let any = false;
+  if(n.facts && n.facts.length){ s2 += factRows(n.facts); any = true; }
+  if(n.notes && n.notes.length){ s2 += notesHtml(n.notes); any = true; }
+
+  if(n.groups && n.groups.length){
+    n.groups.forEach(g => {
+      any = true;
+      s2 += '<div class="grp"><h4>' + esc(g.label) + '</h4>' +
+            (g.desc ? '<div class="gd">' + esc(g.desc) + '</div>' : '');
+      g.items.forEach(it => {
+        s2 += '<div class="el"><div class="top"><span class="en">' + esc(it.he) + '</span>';
+        if(it.q) s2 += '<span class="eq">' + esc(it.q) + '</span>';
+        s2 += '</div>';
+        if(it.note) s2 += it.en === 'en'
+            ? '<div class="ex src" dir="ltr">' + esc(it.note) + '</div>' +
+              '<div class="untr">כתוב כך בקובץ, ואין לו תרגום בטבלת המונחים</div>'
+            : '<div class="ex">' + esc(it.note) + '</div>';
+        if(it.what) s2 += '<div class="ex">' + esc(it.what) + '</div>';
+        s2 += '</div>';
+      });
+      s2 += '</div>';
+    });
+  }
+
+  /* what is directly inside, as clickable chips */
+  if((n.kids || []).length){
+    any = true;
+    const by = new Map();
+    n.kids.forEach(k => {
+      if(!by.has(k.he)) by.set(k.he, []);
+      by.get(k.he).push(k);
+    });
+    s2 += '<div class="grp"><h4>מה יש ישירות בפנים</h4><div class="chips">';
+    by.forEach((arr, he) => {
+      s2 += '<span class="chip" data-go="' + arr[0]._i + '"><b>' + arr.length +
+            '</b> ' + esc(he) + '</span>';
+    });
+    s2 += '</div></div>';
+  }
+
+  if(!any) s2 += '<div class="empty">הקובץ אינו מוסיף פרטים על הצומת הזה מעבר לטווח שלו.</div>';
+  s2 += '</div>';
+  P.push(s2);
+
+  infoEl.innerHTML = P.join('');
+  infoEl.scrollTop = 0;
+  infoEl.querySelectorAll('[data-go]').forEach(el =>
+    el.addEventListener('click', () => select(ALL[+el.dataset.go], true)));
+}
+
+/* ---------- keyboard ---------- */
+function visible(){
+  const out = [];
+  (function walk(n){
+    out.push(n);
+    if(isOpen(n)) (n.kids || []).forEach(walk);
+  })(DATA);
+  return out;
+}
+document.addEventListener('keydown', e => {
+  if(e.target.tagName === 'INPUT') return;
+  if(!cur) return;
+  const v = visible(), i = v.indexOf(cur);
+  if(e.key === 'ArrowDown'){ e.preventDefault(); if(i < v.length-1) select(v[i+1], true); }
+  else if(e.key === 'ArrowUp'){ e.preventDefault(); if(i > 0) select(v[i-1], true); }
+  else if(e.key === 'ArrowLeft'){ /* RTL: left opens */
+    e.preventDefault();
+    if((cur.kids||[]).length && !isOpen(cur)) open(cur);
+    else if((cur.kids||[]).length) select(cur.kids[0], true);
+  }
+  else if(e.key === 'ArrowRight'){ /* RTL: right closes */
+    e.preventDefault();
+    if(isOpen(cur)) close(cur);
+    else if(cur._p) select(cur._p, true);
+  }
+  else if(e.key === 'Enter'){ e.preventDefault(); toggle(cur); }
+});
+
+/* ---------- search ---------- */
+const q = document.getElementById('q'), res = document.getElementById('res');
+q.addEventListener('input', () => {
+  const s = q.value.trim();
+  if(s.length < 1){ res.classList.remove('on'); return; }
+  const hits = ALL.filter(n =>
+    (n.nm && n.nm.toLowerCase().includes(s.toLowerCase())) || n.he.includes(s)
+  ).slice(0, 60);
+  res.innerHTML = hits.length
+    ? hits.map(n => '<div data-go="' + n._i + '"><span class="t">' + esc(n.he) +
+        '</span>' + esc(n.nm || '') + '</div>').join('')
+    : '<div class="t" style="cursor:default">אין התאמות</div>';
+  res.classList.add('on');
+  res.querySelectorAll('[data-go]').forEach(el => el.addEventListener('click', () => {
+    select(ALL[+el.dataset.go], true);
+    res.classList.remove('on'); q.blur();
+  }));
+});
+q.addEventListener('keydown', e => { if(e.key === 'Escape'){ res.classList.remove('on'); q.blur(); } });
+document.addEventListener('click', e => { if(!e.target.closest('.srch')) res.classList.remove('on'); });
+
+/* ---------- collapse all ---------- */
+document.getElementById('collapse').addEventListener('click', () => {
+  ALL.forEach(n => { if(n !== DATA) close(n); });
+  select(DATA, true);
+});
+
+/* ---------- draggable splitter ---------- */
+(function(){
+  const grip = document.getElementById('grip'), pane = document.getElementById('tree');
+  let on = false;
+  grip.addEventListener('mousedown', e => { on = true; e.preventDefault(); document.body.style.userSelect='none'; });
+  document.addEventListener('mousemove', e => {
+    if(!on) return;
+    const w = window.innerWidth - e.clientX;          /* RTL: tree is on the right */
+    pane.style.width = Math.min(Math.max(w, 240), window.innerWidth - 300) + 'px';
+  });
+  document.addEventListener('mouseup', () => { on = false; document.body.style.userSelect=''; });
+})();
+
+/* ---------- boot ---------- */
+document.getElementById('hsub').innerHTML =
+  esc(META.subtitle || '').replace(/([A-Za-z0-9_.\-]+\.xml)/, '<bdi>$1</bdi>');
+treeEl.appendChild(makeRow(DATA));
+open(DATA);
+(DATA.kids || []).forEach(k => { if((k.kids||[]).length) open(k); });
+select(DATA);
+</script>
+</body>
+</html>

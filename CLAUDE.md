@@ -76,17 +76,50 @@ single named entity — which turns out to be a small minority.
 
 `src/build_chr7.py` — generates the full XML from GENCODE plus the UCSC
 cytoband table, at exonic-region resolution. Runs in about two minutes, no
-dependencies beyond the standard library, output roughly 20–40 MB. Tested on
+dependencies beyond the standard library, output roughly 15–30 MB. Tested on
 synthetic data through both the minimal and full-track paths.
+
+`src/build_browser.py` — turns any such XML into one self-contained HTML
+page: Hebrew, right-to-left, tree on the right, description on the left. No
+server, no network, no dependencies. `src/labels_he.py` holds the Hebrew
+names and the explanation of every node type; `src/notes_he.py` holds the
+Hebrew for prose written into a file; `src/browser_template.html` is the
+page itself. Run it:
+
+```bash
+python3 src/build_browser.py --xml examples/chr7_hierarchy_handwritten.xml \
+                             --out examples/chr7_browser.html
+```
+
+**The `<vocabulary>` block.** The XML now opens with a block that declares,
+for every tag it uses, whether the tag is a *level* — an interval of bases,
+a node in the tree — or a *description* — a property of the interval that
+contains it. `<functional>`, `<element>`, `<contains>`,
+`<constituent_segments>`, `<splice_sites>`, `<boundary_note>` and the
+annotations are descriptions. They have no coordinates and they must never
+be drawn as nodes: doing so breaks the one guarantee the tree gives, that
+every row is a real stretch of bases and that siblings tile their parent
+exactly once. The distinction was previously implicit and every reader had
+to re-derive it; it is now stated in the file.
+
+The same block carries each type's Hebrew name and explanation, and the
+type-level notes. Those notes used to be repeated on every node of a kind,
+which is the definition of a fact about the type rather than about the
+object — stating them once cut the synthetic output by a third.
+`--inline-type-notes` restores the old behaviour byte for byte.
 
 ## What is not built
 
-The browser itself. Nothing on the front end exists yet.
+The single-cell view — the distinction between the union and any actual
+cell is described in the panel but not yet selectable. The enhancer-target
+graph has no view at all; it is a graph, and the browser draws a tree.
 
 ## Known open items
 
-- `boundary_note` is emitted without start/end attributes and renders as an
-  empty-looking line. Cosmetic, but should be fixed.
+- `boundary_note` used to render as an empty-looking line, because it was
+  read as a node when it is a description of the subband. Fixed by the
+  vocabulary block rather than by giving it coordinates: giving it a range
+  would have made it look like an interval, which is exactly what it is not.
 - Cluster detection uses a gene-name-prefix heuristic. It finds the textbook
   clusters and misses subtler ones. A miss produces no cluster node, which
   is the intended behaviour of a partial level, so nothing breaks.
@@ -96,7 +129,19 @@ The browser itself. Nothing on the front end exists yet.
   not done.
 - The enhancer-to-segment relation is a graph, not an interval containment,
   so no partition of the axis captures it. It is currently only noted in the
-  annotations block.
+  annotations block, and the browser shows that note and nothing more.
+
+- The browser embeds the whole file as JSON in the page. At the scale of the
+  synthetic demo (3,400 nodes, 3.6 MB) it loads in about two seconds. Real
+  chromosome 7 at exonic-region resolution is one to two orders of magnitude
+  bigger, and at some point the page will have to load its data instead of
+  carrying it. Rows are already built lazily, so it is the parse that will
+  bite first, not the render.
+
+- `notes_he.py` covers every note in the sample file and every note the
+  generator writes. Prose from any other source is shown in the language it
+  was written in, marked as untranslated, and the build prints what it could
+  not translate. It is never silently dropped and never guessed at.
 
 ## Working notes for whoever picks this up
 

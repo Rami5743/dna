@@ -43,6 +43,10 @@ Each adds a layer and each is skipped cleanly if you leave it out.
 | `--conserved` | The "conserved, no job identified" category | phastCons or GERP constrained elements |
 | `--repeats` | Mobile-element fractions per part | UCSC `rmsk.txt.gz`, or the RepeatMasker `.out` |
 
+`--inline-type-notes` repeats each type-level note on every node of its kind,
+as the script did before those notes moved into `<vocabulary>`. Same
+information, about a third larger file.
+
 Without `--repeats` the output says so explicitly rather than staying silent
 about what half the bases are.
 
@@ -97,6 +101,35 @@ alternation is clean. That object is not what this file describes.
 
 ---
 
+## The browser
+
+`src/build_browser.py` turns a hierarchy XML into one self-contained HTML
+page. Hebrew, right to left: the tree on the right with collapse arrows and
+indentation, the description on the left, split into what this KIND of
+object is and what THIS object is.
+
+```bash
+python3 src/build_browser.py --xml examples/chr7_hierarchy_handwritten.xml \
+                             --out examples/chr7_browser.html
+```
+
+Open the result by double-clicking it. No server, no network, no
+dependencies. It reads either dialect — the hand-written sample and the
+generator's output — and stops at exonic-region resolution, as the XML does.
+
+Every row is an interval of bases. Tags that describe an interval rather
+than being one - `<functional>`, `<element>`, `<contains>`,
+`<constituent_segments>`, `<splice_sites>`, `<boundary_note>`, the
+annotations - are shown in the left panel and never as rows. Which tag is
+which is declared by the file itself, in `<vocabulary>`; the built-in lists
+are only a fallback for files written before that block existed.
+
+Hebrew text comes from three places: `src/labels_he.py` (type names and the
+explanation of each type), the file's own `<vocabulary>`, and
+`src/notes_he.py` (prose written into a particular file). Anything with no
+Hebrew is shown as written, marked untranslated, and listed on stderr at
+build time.
+
 ## Repository layout
 
 ```
@@ -106,11 +139,16 @@ docs/conversation-summary.md  how each decision was reached, and the
                               alternatives that were tried and rejected
 docs/glossary.md              XML tag / English / Hebrew term mapping
 src/build_chr7.py             the generator
+src/build_browser.py          XML -> one self-contained Hebrew HTML page
+src/browser_template.html     that page: markup, style, behaviour
+src/labels_he.py              Hebrew name and explanation per node type
+src/notes_he.py               Hebrew for prose written into a file
 tests/make_synthetic_data.py  fake inputs, so the pipeline runs offline
 tests/test_structure.py       structural assertions; every one of them
                               caught a real bug during development
 examples/                     a hand-written sample of the target shape,
-                              and generated output from synthetic inputs
+                              generated output from synthetic inputs, and
+                              chr7_browser.html built from the sample
 ```
 
 ## Test without downloading anything

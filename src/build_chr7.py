@@ -470,24 +470,161 @@ def emit_span(w, lo, hi, trs, idxs, exon_lookup):
 # XML writing (streamed, so memory stays flat)
 # ==========================================================================
 
+
+# --------------------------------------------------------------------------
+# Type-level notes.
+#
+# Each of these explains what a KIND of node is. Each was identical on
+# every node of its kind, which is what makes it a description of the type
+# rather than a fact about the object - so it is stated once, in the
+# <vocabulary> block, instead of on tens of thousands of nodes.
+# --inline-type-notes puts them back on every node, which is what earlier
+# versions of this script did.
+# --------------------------------------------------------------------------
+INLINE_TYPE_NOTES = False
+
+TYPE_NOTES = {
+    'splice_sites':
+        "A fixed two-base pair at each end, a pyrimidine-rich stretch and "
+        "a lone branch-point adenine near the far end. All four marks sit "
+        "in the intron, none in the exon: a mark inside an exon would ride "
+        "along into every finished RNA. Two bases recur by chance every "
+        "sixteen or so, which is why the cut is a choice among candidates "
+        "rather than the reading of a sign.",
+    'no_control_track':
+        "No enhancer / anchor / conservation track supplied.",
+    'no_repeat_track':
+        "No repeat track supplied. Expect roughly half the bases here to "
+        "be dead copies of mobile elements - the single largest "
+        "constituent, and the reason a window inside a transcribed region "
+        "looks almost identical to a window outside one.",
+    'transcribed_region_multi':
+        "Holds more than one segment because their spans overlap, so the "
+        "union made them one component. The union is geometric, not "
+        "biological: unless the shape is full_antisense there is usually "
+        "no functional relation between the members.",
+    'start_site':
+        "Folded into the segment by the threshold rule. The stretch just "
+        "before the start point, on which the transcription machinery "
+        "assembles. Neither exon nor intron.",
+    'cpg_at_start':
+        "Two thirds of segments carry a CpG island here. Unmethylated "
+        "means the segment is accessible; methylated means shut, sometimes "
+        "permanently.",
+    'control_in_exon':
+        "Control inside an exon. Possible but constrained: these bases "
+        "already carry a job, so a site here is under two pressures at "
+        "once. Common in the first and last exons, which are largely "
+        "untranslated; rare in fully translated middle ones.",
+    'exonic_region_union':
+        "Not an exon of any one segment or variant: the boundaries differ, "
+        "so the union made a block that is an exon in none of them.",
+    'control_in_exon_shared':
+        "Control sitting inside an exon. Possible but constrained: these "
+        "bases already carry a job, so a control site here is under two "
+        "pressures at once. Common in first and last exons, which are "
+        "largely untranslated; rare in fully translated middle exons.",
+    'start_site_outside':
+        "Outside the boundaries of every member, so it is the stretch "
+        "folded in as the start site. When two members sit head to head "
+        "this is the piece between their two start points and both use it, "
+        "which is why such pairs tend to be expressed together.",
+    'non_exonic_shared_intron':
+        "Exactly an intron of more than one member at once.",
+    'telomere':
+        "Tandem repeat of a six-base unit, folded so the cell does not "
+        "read the chromosome end as a break. Hangs directly off the arm: "
+        "not a fold domain, not a transcribed region, not exonic.",
+    'region':
+        "Numbering tier only. Has no content of its own: it is the span "
+        "between two landmark bands, and exists so addresses stay stable "
+        "when resolution improves. Numbers count from the centromere out, "
+        "so on the short arm they run opposite to the coordinates: region "
+        "1 is centromere-proximal and comes LAST in this file.",
+    'band':
+        "A stripe of even staining on a condensed chromosome. Light means "
+        "dense in transcribed segments and loosely packed; dark the "
+        "reverse. Biologically arbitrary; used as an address.",
+    'subband_empty':
+        "Nothing written here: a fold domain or transcribed region "
+        "assigned to the previous subband by its first base already covers "
+        "this stretch.",
+    'tad':
+        "Touches itself a lot and its neighbours little. An enhancer "
+        "inside reaches only segments inside. The one grouping here "
+        "resting on a real relation.",
+    'cluster':
+        "Descends by repeated duplication of one ancestral segment; opens "
+        "and closes as a block. Real but covering only a small fraction, "
+        "so a partial level: where absent, regions attach straight to the "
+        "fold domain.",
+    'boundary_note':
+        "Content assigned here by the first-base rule runs past the "
+        "subband boundary. Written once, here; the next subband resumes "
+        "after it.",
+    'centromere':
+        "A 171-base unit repeated end to end. The sequence carries almost "
+        "no information; a protein mark on top decides the function, and "
+        "that mark is inherited without being written in the sequence. "
+        "Outside both arms, so outside the tree.",
+}
+
+
+
+# What each kind of element is. Type-level, like TYPE_NOTES: it was repeated on
+# every element of the kind, so it is stated once in the vocabulary instead.
+ELEMENT_NOTES = {
+    "enhancer":
+        "Bound by control proteins; raises transcription rate. May serve a "
+        "segment far away, reached by the DNA looping. Its link to that "
+        "segment is not proximity and is not captured by any partition of "
+        "the line.",
+    "anchor":
+        "Bound by the single loop-forming protein. Defines the ends of a "
+        "fold domain.",
+    "conserved_unassigned":
+        "Nearly unchanged across mammals, no identified job. Passes the "
+        "threshold on conservation alone.",
+}
+
+
+def EN(element_type):
+    """The type-level note for an element kind, or None when the vocabulary
+    carries it."""
+    return (ELEMENT_NOTES.get(element_type)
+            if INLINE_TYPE_NOTES else None)
+
+
+def join_notes(*parts):
+    """Join the parts of a note that are present. None when none are."""
+    kept = [p.strip() for p in parts if p]
+    return " ".join(kept) if kept else None
+
+
+def TN(key):
+    """The type-level note for `key`, or None when the vocabulary carries it."""
+    return TYPE_NOTES[key] if INLINE_TYPE_NOTES else None
+
 class W:
     def __init__(self, fh):
         self.fh, self.d = fh, 0
 
-    def open(self, tag, **kw):
-        self.fh.write("  " * self.d + "<" + tag + self._a(kw) + ">\n")
+    # the element name is _tag, with an underscore, so that a tag may itself
+    # carry an attribute called "tag" - the vocabulary block needs exactly that
+    def open(self, _tag, **kw):
+        self.fh.write("  " * self.d + "<" + _tag + self._a(kw) + ">\n")
         self.d += 1
 
-    def leaf(self, tag, text=None, **kw):
+    def leaf(self, _tag, text=None, **kw):
         a = self._a(kw)
         if text is None:
-            self.fh.write("  " * self.d + f"<{tag}{a}/>\n")
+            self.fh.write("  " * self.d + f"<{_tag}{a}/>\n")
         else:
-            self.fh.write("  " * self.d + f"<{tag}{a}>{escape(str(text))}</{tag}>\n")
+            self.fh.write("  " * self.d + f"<{_tag}{a}>{escape(str(text))}</{_tag}>\n")
 
-    def close(self, tag):
+    def close(self, _tag):
         self.d -= 1
-        self.fh.write("  " * self.d + f"</{tag}>\n")
+        self.fh.write("  " * self.d + f"</{_tag}>\n")
 
     def comment(self, text):
         for ln in text.strip().split("\n"):
@@ -503,33 +640,105 @@ class W:
         )
 
 
+
+# ---------------------------------------------------------------------------
+# The vocabulary block.
+#
+# The file uses two kinds of tag and they must not be confused:
+#
+#   LEVEL        an interval of bases. It has a start and an end, it is a node
+#                in the hierarchy, and the levels inside it tile it exactly
+#                once. These are the only tags a browser should draw as rows
+#                of a tree.
+#
+#   DESCRIPTION  a property of the interval that contains it. <functional>,
+#                <element>, <contains>, <splice_sites>, <boundary_note> and
+#                the rest are not stretches of DNA and have no coordinates.
+#                Drawing them as nodes would break the one guarantee the tree
+#                gives - that every row is a real stretch of bases and that
+#                siblings tile their parent - so they belong in the reader's
+#                description of the interval, not in its child list.
+#
+# Stating this in the file rather than leaving each reader to infer it is the
+# point of the block: the distinction is the design, not a rendering detail.
+# ---------------------------------------------------------------------------
+def write_vocabulary(w):
+    """Declare every tag as a level or a description, with its Hebrew name."""
+    try:
+        from labels_he import LEVELS, DESCRIPTIONS, ELEMENTS
+    except ImportError:            # generator must still run without the labels
+        return
+    w.open("vocabulary",
+           note="Which tags are objects in the hierarchy and which describe the "
+                "object they sit in. A level is an interval of bases and a node "
+                "in the tree. A description has no coordinates, belongs to the "
+                "interval that contains it, and is never a node.")
+    for tag in LEVEL_ORDER:
+        lv = LEVELS.get(tag)
+        if not lv:
+            continue
+        w.open("level", tag=tag, he=lv["he"])
+        w.leaf("what", text=lv["what"])
+        if lv.get("holds"):
+            w.leaf("holds", text=lv["holds"])
+        for key in TYPE_NOTE_OF.get(tag, ()):
+            w.leaf("type_note", text=TYPE_NOTES[key], key=key)
+        w.close("level")
+    for tag, (he, what) in DESCRIPTIONS.items():
+        w.open("description", tag=tag, he=he)
+        w.leaf("what", text=what)
+        for key in TYPE_NOTE_OF.get(tag, ()):
+            w.leaf("type_note", text=TYPE_NOTES[key], key=key)
+        w.close("description")
+    for etype, (he, what) in ELEMENTS.items():
+        w.open("element_type", type=etype, he=he)
+        w.leaf("what", text=what)
+        if etype in ELEMENT_NOTES:
+            w.leaf("type_note", text=ELEMENT_NOTES[etype], key=etype)
+        w.close("element_type")
+    w.close("vocabulary")
+
+
+# Which type-level notes belong to which tag, so a reader can tell a canned
+# explanation apart from something said about one particular object.
+TYPE_NOTE_OF = {
+    "telomere": ("telomere",),
+    "centromere": ("centromere",),
+    "region": ("region",),
+    "band": ("band",),
+    "subband": ("subband_empty",),
+    "tad": ("tad",),
+    "cluster": ("cluster",),
+    "start_site": ("start_site", "start_site_outside"),
+    "transcribed_region": ("transcribed_region_multi",),
+    "exonic_region": ("exonic_region_union", "control_in_exon_shared"),
+    "non_exonic_region": ("non_exonic_shared_intron",),
+    "splice_sites": ("splice_sites",),
+    "boundary_note": ("boundary_note",),
+    "element": ("no_control_track", "no_repeat_track", "cpg_at_start",
+                "control_in_exon"),
+}
+
+LEVEL_ORDER = ["chromosome", "arm", "region", "band", "subband", "tad",
+               "cluster", "transcribed_region", "untranscribed_region",
+               "segment", "start_site", "exon", "intron", "exonic_region",
+               "non_exonic_region", "telomere", "centromere"]
+
+
 def describe_content(w, tag, s, e, idxs, number=None, **extra):
     """The functional / no-known-function split for a non-coding stretch."""
     length = e - s
     w.open(tag, number=number, start=s, end=e, length=length, **extra)
     if tag == "intron":
         w.leaf("splice_sites",
-               note="A fixed two-base pair at each end, a pyrimidine-rich "
-                    "stretch and a lone branch-point adenine near the far "
-                    "end. All four marks sit in the intron, none in the "
-                    "exon: a mark inside an exon would ride along into "
-                    "every finished RNA. Two bases recur by chance every "
-                    "sixteen or so, which is why the cut is a choice among "
-                    "candidates rather than the reading of a sign.")
+               note=TN("splice_sites"))
 
     w.open("functional")
     total_fn = 0
-    for label, idx, note in (
-        ("enhancer", idxs.get("enh"), "Bound by control proteins; raises "
-         "transcription rate. May serve a segment far away, reached by the "
-         "DNA looping. Its link to that segment is not proximity and is not "
-         "captured by any partition of the line."),
-        ("anchor", idxs.get("anc"), "Bound by the single loop-forming "
-         "protein. Defines the ends of a fold domain."),
-        ("conserved_unassigned", idxs.get("cons"), "Nearly unchanged across "
-         "mammals, no identified job. Passes the threshold on conservation "
-         "alone."),
-    ):
+    for label, idx in (("enhancer", idxs.get("enh")),
+                       ("anchor", idxs.get("anc")),
+                       ("conserved_unassigned", idxs.get("cons"))):
+        note = EN(label)
         if idx is None:
             continue
         n = idx.count(s, e)
@@ -538,7 +747,7 @@ def describe_content(w, tag, s, e, idxs, number=None, **extra):
         w.leaf("element", type=label, count=n, bases=b, note=note if n else None)
     if not any(k in idxs for k in ("enh", "anc", "cons")):
         w.leaf("element", type="unavailable",
-               note="No enhancer / anchor / conservation track supplied.")
+               note=TN("no_control_track"))
     w.close("functional")
 
     w.open("no_known_function")
@@ -555,11 +764,7 @@ def describe_content(w, tag, s, e, idxs, number=None, **extra):
                bases=max(0, length - total_fn - rb))
     else:
         w.leaf("element", type="mobile_element_copy",
-               note="No repeat track supplied. Expect roughly half the "
-                    "bases here to be dead copies of mobile elements - the "
-                    "single largest constituent, and the reason a window "
-                    "inside a transcribed region looks almost identical to "
-                    "a window outside one.")
+               note=TN("no_repeat_track"))
         w.leaf("element", type="unassigned_sequence",
                bases=max(0, length - total_fn))
     w.close("no_known_function")
@@ -594,11 +799,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                segments=len(m), overlap_shape=classify_overlap(tr),
                exonic_bases=ex_bases,
                exonic_fraction=round(ex_bases / max(1, span), 4),
-               note="Holds more than one segment because their spans "
-                    "overlap, so the union made them one component. The "
-                    "union is geometric, not biological: unless the shape "
-                    "is full_antisense there is usually no functional "
-                    "relation between the members.")
+               note=TN("transcribed_region_multi"))
         w.open("constituent_segments")
         for g in m:
             w.leaf("segment", name=g["name"], id=g["id"], biotype=g["biotype"],
@@ -631,16 +832,11 @@ def write_transcribed(w, tr, idxs, exon_lookup):
 
         def emit_start_site(s, e):
             w.open("start_site", start=s, end=e, length=e - s,
-                   note="Folded into the segment by the threshold rule. The "
-                        "stretch just before the start point, on which the "
-                        "transcription machinery assembles. Neither exon nor "
-                        "intron.")
+                   note=TN("start_site"))
             if "cons" in idxs and idxs["cons"].count(s, e):
                 w.leaf("element", type="cpg_island_or_conserved",
                        count=idxs["cons"].count(s, e),
-                       note="Two thirds of segments carry a CpG island here. "
-                            "Unmethylated means the segment is accessible; "
-                            "methylated means shut, sometimes permanently.")
+                       note=TN("cpg_at_start"))
             w.close("start_site")
 
         for kind, s, e in ordered:
@@ -696,13 +892,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                     for label, key in extra:
                         w.leaf("element", type=label,
                                count=idxs[key].count(s, e),
-                               note="Control inside an exon. Possible but "
-                                    "constrained: these bases already carry "
-                                    "a job, so a site here is under two "
-                                    "pressures at once. Common in the first "
-                                    "and last exons, which are largely "
-                                    "untranslated; rare in fully translated "
-                                    "middle ones.")
+                               note=TN("control_in_exon"))
                     w.close("exon")
             else:
                 ii += 1
@@ -740,9 +930,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
             # something besides an exon.
             w.open("exonic_region", start=s, end=e, length=e - s,
                    exons_unioned=len(hits) if len(hits) > 1 else None,
-                   note="Not an exon of any one segment or variant: the "
-                        "boundaries differ, so the union made a block that "
-                        "is an exon in none of them."
+                   note=TN("exonic_region_union")
                         if len(hits) > 1 else None)
             w.open("contains")
             for gg, num, es, ee in hits:
@@ -751,12 +939,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                        translated=translation_of(gg, es, ee))
             for label, key in extra:
                 w.leaf("element", type=label, count=idxs[key].count(s, e),
-                       note="Control sitting inside an exon. Possible but "
-                            "constrained: these bases already carry a job, "
-                            "so a control site here is under two pressures "
-                            "at once. Common in first and last exons, which "
-                            "are largely untranslated; rare in fully "
-                            "translated middle exons.")
+                       note=TN("control_in_exon_shared"))
             w.close("contains")
             w.close("exonic_region")
         else:
@@ -775,12 +958,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                 w.leaf("start_site", start=a, end=b, length=b - a,
                        serves=",".join(users) if users else None,
                        shared="true" if len(users) > 1 else None,
-                       note="Outside the boundaries of every member, so it is "
-                            "the stretch folded in as the start site. When two "
-                            "members sit head to head this is the piece "
-                            "between their two start points and both use it, "
-                            "which is why such pairs tend to be expressed "
-                            "together.")
+                       note=TN("start_site_outside"))
 
             def emit_body(a, b):
                 owners = [gg for gg in m if (a, b) in gg["introns"]]
@@ -799,8 +977,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                     describe_content(
                         w, "non_exonic_region", a, b, idxs,
                         within=",".join(holders) if holders else None,
-                        note="Exactly an intron of more than one member at "
-                             "once." if owners else
+                        note=TN("non_exonic_shared_intron") if owners else
                              "Not an intron of any one member. The members' "
                              "exons do not line up, so one member's exon cuts "
                              "another member's intron into pieces, and a "
@@ -833,7 +1010,13 @@ def main():
     ap.add_argument("--repeats")
     ap.add_argument("--conserved")
     ap.add_argument("--out", default="chr7_full.xml")
+    ap.add_argument("--inline-type-notes", action="store_true",
+                    help="repeat each type-level note on every node instead of "
+                         "stating it once in <vocabulary>. Larger file, same "
+                         "information.")
     args = ap.parse_args()
+    global INLINE_TYPE_NOTES
+    INLINE_TYPE_NOTES = args.inline_type_notes
 
     sys.stderr.write("reading annotation...\n")
     genes = read_gtf(args.gtf)
@@ -905,6 +1088,7 @@ def main():
         """)
         w.open("chromosome", id="7", assembly="GRCh38", length=CHR7_LENGTH,
                promoter_pad=PROMOTER_PAD)
+        write_vocabulary(w)
 
         for arm in ("p", "q"):
             if arm not in band_tree:
@@ -915,10 +1099,7 @@ def main():
 
             if arm == "p":
                 w.leaf("telomere", start=0, end=10000,
-                       note="Tandem repeat of a six-base unit, folded so the "
-                            "cell does not read the chromosome end as a "
-                            "break. Hangs directly off the arm: not a fold "
-                            "domain, not a transcribed region, not exonic.")
+                       note=TN("telomere"))
 
             # Band numbering runs from the centromere outward, so on the p arm
             # the numbers run OPPOSITE to the coordinates: 7p11 is next to the
@@ -941,13 +1122,7 @@ def main():
                 r_hi = max(sb["end"] for b in bands.values() for sb in b)
                 w.open("region", id=f"7{arm}{region}", start=r_lo, end=r_hi,
                        numbering="from centromere outward",
-                       note="Numbering tier only. Has no content of its own: "
-                            "it is the span between two landmark bands, and "
-                            "exists so addresses stay stable when resolution "
-                            "improves. Numbers count from the centromere out, "
-                            "so on the short arm they run opposite to the "
-                            "coordinates: region 1 is centromere-proximal and "
-                            "comes LAST in this file.")
+                       note=TN("region"))
 
                 band_order = sorted(
                     bands, key=lambda b: min(sb["start"] for sb in bands[b])
@@ -957,11 +1132,7 @@ def main():
                     w.open("band", id=f"7{arm}{band}",
                            start=subs[0]["start"], end=subs[-1]["end"],
                            stain=subs[0]["stain"],
-                           note="A stripe of even staining on a condensed "
-                                "chromosome. Light means dense in transcribed "
-                                "segments and loosely packed; dark the "
-                                "reverse. Biologically arbitrary; used as an "
-                                "address.")
+                           note=TN("band"))
 
                     for sb in subs:
                         sb_lo = max(sb["start"], cur)
@@ -980,10 +1151,7 @@ def main():
                             w.leaf("subband", id=sb["name"], start=sb["start"],
                                    end=sb["end"], stain=sb["stain"],
                                    written="false",
-                                   note="Nothing written here: a fold domain "
-                                        "or transcribed region assigned to "
-                                        "the previous subband by its first "
-                                        "base already covers this stretch.")
+                                   note=TN("subband_empty"))
                             continue
 
                         w.open("subband", id=sb["name"], start=sb["start"],
@@ -1028,19 +1196,15 @@ def main():
                             w.open("tad", start=tlo, end=thi,
                                    declared_end=td["end"] if over else None,
                                    overrun_bases=over or None,
-                                   note="Touches itself a lot and its "
-                                        "neighbours little. An enhancer "
-                                        "inside reaches only segments "
-                                        "inside. The one grouping here "
-                                        "resting on a real relation."
-                                        + (" A transcribed region assigned "
-                                           "here by its first base runs past "
-                                           "the boundary, so the domain as "
-                                           "written extends further than the "
-                                           "input declared. That is the "
-                                           "first-base rule showing through; "
-                                           "it happens to a few percent of "
-                                           "regions." if over else ""))
+                                   note=join_notes(
+                                       TN("tad"),
+                                       "A transcribed region assigned here by "
+                                       "its first base runs past the boundary, "
+                                       "so the domain as written extends "
+                                       "further than the input declared. That "
+                                       "is the first-base rule showing "
+                                       "through; it happens to a few percent "
+                                       "of regions." if over else None))
                             if cl:
                                 # cluster is a partial level: only the
                                 # transcribed regions whose members belong to
@@ -1066,14 +1230,7 @@ def main():
                                     w.open("cluster", id=cname,
                                            members=len(gs), start=clo, end=chi,
                                            partial_level="true",
-                                           note="Descends by repeated "
-                                                "duplication of one ancestral "
-                                                "segment; opens and closes as "
-                                                "a block. Real but covering "
-                                                "only a small fraction, so a "
-                                                "partial level: where absent, "
-                                                "regions attach straight to "
-                                                "the fold domain.")
+                                           note=TN("cluster"))
                                     cur = emit_span(w, max(cur, clo), chi,
                                                     part, idxs, exon_lookup)
                                     w.close("cluster")
@@ -1096,11 +1253,7 @@ def main():
                         if cur > sb["end"]:
                             w.leaf("boundary_note", content_end=cur,
                                    overrun_bases=cur - sb["end"],
-                                   note="Content assigned here by the "
-                                        "first-base rule runs past the "
-                                        "subband boundary. Written once, "
-                                        "here; the next subband resumes "
-                                        "after it.")
+                                   note=TN("boundary_note"))
 
                         w.close("subband")
                     w.close("band")
@@ -1116,12 +1269,7 @@ def main():
                     w.leaf("centromere", id="D7Z1",
                            start=min(r[0] for r in acen),
                            end=max(r[1] for r in acen),
-                           note="A 171-base unit repeated end to end. The "
-                                "sequence carries almost no information; a "
-                                "protein mark on top decides the function, "
-                                "and that mark is inherited without being "
-                                "written in the sequence. Outside both arms, "
-                                "so outside the tree.")
+                           note=TN("centromere"))
 
         w.open("annotations")
         w.leaf("annotation", type="enhancer_target_graph",
