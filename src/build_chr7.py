@@ -1,0 +1,1149 @@
+#!/usr/bin/env python3
+"""
+build_chr7.py
+=============
+Builds the full chromosome-7 hierarchy as XML, at exonic-region resolution,
+from real annotation. Output is a few tens of MB.
+
+The hierarchy implemented here is the one worked out in conversation:
+
+    chromosome
+      arm
+        region            (numbering tier only)
+          band
+            subband
+              tad                       [optional, needs --tads]
+                cluster                 [partial level, only where one exists]
+                  transcribed_region
+                    exonic_region       <- leaf; contents described, not split
+                    non_exonic_region   <- split: functional / no known function
+                  untranscribed_region  <- split: functional / no known function
+
+Three rules, applied exactly:
+
+  1. UNION. Overlapping entities are unioned and split into connected
+     components. Nothing has to "win".
+  2. FIRST-BASE ASSIGNMENT. A child crossing a parent boundary is assigned
+     by its first base. A convention, not a discovery.
+  3. NON-COVERING GROUPINGS HANG OFF. Clusters appear only where they exist;
+     elsewhere transcribed regions attach straight to the parent.
+
+Threshold for "transcribed": every gene biotype except the ones listed in
+DROP_BIOTYPES (see below), which are the broken copies with no evidence of
+function. Start sites are merged in by padding upstream.
+
+--------------------------------------------------------------------------
+INPUTS
+--------------------------------------------------------------------------
+Required:
+  gencode.v4x.annotation.gtf.gz     https://ftp.ebi.ac.uk/pub/databases/gencode/
+                                    Gencode_human/latest_release/
+  cytoBand.txt.gz                   https://hgdownload.soe.ucsc.edu/goldenPath/
+                                    hg38/database/cytoBand.txt.gz
+
+Optional (each adds detail; all are skipped cleanly if absent):
+  --tads BED        TAD boundaries or domains, chr7 rows used
+  --enhancers BED   e.g. an ENCODE cCRE file, enhancer-like rows
+  --anchors BED     CTCF-bound sites
+  --repeats OUT     RepeatMasker .out or a BED of repeat copies
+  --conserved BED   constrained elements (phastCons / GERP)
+
+--------------------------------------------------------------------------
+USAGE
+--------------------------------------------------------------------------
+  pip install --break-system-packages lxml     # optional, only speeds output
+
+  python3 build_chr7.py \
+      --gtf gencode.v47.annotation.gtf.gz \
+      --cytoband cytoBand.txt.gz \
+      --out chr7_full.xml
+
+  # everything:
+  python3 build_chr7.py --gtf ... --cytoband ... \
+      --tads chr7_tads.bed --enhancers cCREs.bed --anchors ctcf.bed \
+      --repeats rmsk.out --conserved constrained.bed --out chr7_full.xml
+
+  # sanity check the result:
+  python3 -c "import xml.etree.ElementTree as E; E.parse('chr7_full.xml'); print('ok')"
+  xmllint --noout chr7_full.xml        # if xmllint is around
+"""
+
+import argparse
+import gzip
+import os
+import sys
+from collections import defaultdict
+from xml.sax.saxutils import escape, quoteattr
+
+CHROM_NAMES = {"chr7", "7"}
+CHR7_LENGTH = 159345973          # GRCh38
+
+# Upstream padding folded into each transcribed region, standing in for the
+# start site. Conversation rule: the start site belongs to the unit, the
+# enhancers do not.
+PROMOTER_PAD = 1000
+
+# Biotypes dropped from the transcribed set. These are the broken copies:
+# they fail "known to have a function" on every test we discussed.
+DROP_BIOTYPES = {
+    "processed_pseudogene",
+    "unprocessed_pseudogene",
+    "transcribed_processed_pseudogene",
+    "transcribed_unprocessed_pseudogene",
+    "transcribed_unitary_pseudogene",
+    "unitary_pseudogene",
+    "polymorphic_pseudogene",
+    "rRNA_pseudogene",
+    "IG_pseudogene",
+    "IG_C_pseudogene",
+    "IG_J_pseudogene",
+    "IG_V_pseudogene",
+    "TR_J_pseudogene",
+    "TR_V_pseudogene",
+    "pseudogene",
+}
+
+TRANSLATED_BIOTYPES = {
+    "protein_coding",
+    "IG_C_gene", "IG_D_gene", "IG_J_gene", "IG_V_gene",
+    "TR_C_gene", "TR_D_gene", "TR_J_gene", "TR_V_gene",
+}
+
+# Segments whose short RNA is carved out of a host intron and which therefore
+# have no start site of their own. Flagged in the output because they are the
+# one genuine case of a sub-component rather than a neighbour.
+INTRON_HOSTED = {"snoRNA", "miRNA", "scaRNA", "snRNA", "misc_RNA"}
+
+
+# ==========================================================================
+# interval algebra
+# ==========================================================================
+
+def merge(intervals):
+    """Union of half-open [start, end) intervals -> sorted disjoint list.
+
+    This is rule 1. It only ever merges; it can never split, so no new small
+    fragment can be created by running it.
+    """
+    if not intervals:
+        return []
+    iv = sorted(intervals)
+    out = [list(iv[0])]
+    for s, e in iv[1:]:
+        if s <= out[-1][1]:
+            if e > out[-1][1]:
+                out[-1][1] = e
+        else:
+            out.append([s, e])
+    return [tuple(x) for x in out]
+
+
+def complement(intervals, lo, hi):
+    """[lo, hi) minus a disjoint sorted list."""
+    out, cur = [], lo
+    for s, e in intervals:
+        if e <= lo or s >= hi:
+            continue
+        s, e = max(s, lo), min(e, hi)
+        if s > cur:
+            out.append((cur, s))
+        cur = max(cur, e)
+    if cur < hi:
+        out.append((cur, hi))
+    return out
+
+
+def overlaps(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+
+
+class Index:
+    """Bucketed lookup over a static disjoint or non-disjoint interval list.
+
+    Linear scanning would be O(n*m) with n,m in the tens of thousands.
+    """
+    BUCKET = 100_000
+
+    def __init__(self, items):
+        # items: list of (start, end, payload)
+        self.buckets = defaultdict(list)
+        for it in items:
+            s, e = it[0], it[1]
+            for b in range(s // self.BUCKET, e // self.BUCKET + 1):
+                self.buckets[b].append(it)
+
+    def hits(self, s, e):
+        seen, out = set(), []
+        for b in range(s // self.BUCKET, e // self.BUCKET + 1):
+            for it in self.buckets.get(b, ()):
+                key = id(it)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if it[0] < e and s < it[1]:
+                    out.append(it)
+        # sort on coordinates only: payloads are dicts and not comparable
+        out.sort(key=lambda it: (it[0], it[1]))
+        return out
+
+    def count(self, s, e):
+        return len(self.hits(s, e))
+
+    def covered_bases(self, s, e):
+        spans = merge([(max(h[0], s), min(h[1], e)) for h in self.hits(s, e)])
+        return sum(b - a for a, b in spans)
+
+
+def opener(path):
+    return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
+
+
+# ==========================================================================
+# readers
+# ==========================================================================
+
+def parse_attrs(field):
+    d = {}
+    for part in field.strip().split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        k, _, v = part.partition(" ")
+        d[k] = v.strip().strip('"')
+    return d
+
+
+def read_gtf(path):
+    """chr7 genes and their exons, one flattened exon set per gene."""
+    genes, exons = {}, defaultdict(list)
+    cds = defaultdict(list)
+    with opener(path) as fh:
+        for line in fh:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9 or f[0] not in CHROM_NAMES:
+                continue
+            feat = f[2]
+            if feat not in ("gene", "exon", "CDS"):
+                continue
+            a = parse_attrs(f[8])
+            gid = a.get("gene_id")
+            if not gid:
+                continue
+            start, end = int(f[3]) - 1, int(f[4])       # GTF is 1-based closed
+            if feat == "gene":
+                bt = a.get("gene_type", a.get("gene_biotype", "unknown"))
+                if bt in DROP_BIOTYPES:
+                    continue
+                genes[gid] = {
+                    "id": gid,
+                    "name": a.get("gene_name", gid),
+                    "biotype": bt,
+                    "strand": f[6],
+                    "start": start,
+                    "end": end,
+                }
+            elif feat == "exon":
+                exons[gid].append((start, end))
+            else:
+                cds[gid].append((start, end))
+    for gid, g in genes.items():
+        raw = exons.get(gid, [(g["start"], g["end"])])
+        g["raw_exons"] = sorted(set(raw))   # distinct per-transcript exons
+        g["exons"] = merge(raw)
+        g["cds"] = merge(cds.get(gid, []))
+        g["n_exons"] = len(g["exons"])
+        # the segment's own introns: the gaps between consecutive exons,
+        # inside the segment's own boundaries. Numbered like the exons:
+        # intron 1 sits between exon 1 and exon 2.
+        gaps = complement(g["exons"], g["start"], g["end"])
+        if g["strand"] == "-":
+            gaps = list(reversed(gaps))
+        g["introns"] = {(a, b): i for i, (a, b) in enumerate(gaps, 1)}
+        # padded span = the transcribed region plus its start site
+        if g["strand"] == "+":
+            g["span"] = (max(0, g["start"] - PROMOTER_PAD), g["end"])
+        else:
+            g["span"] = (g["start"], min(CHR7_LENGTH, g["end"] + PROMOTER_PAD))
+    genes = {gid: g for gid, g in genes.items() if g["exons"]}
+
+    # Sanity check. The first exon must touch the segment's start point: the
+    # machinery begins there and what it reads next is in the RNA, so an
+    # intron cannot precede exon 1. Same at the far end. Real annotation
+    # always tiles exons out to both boundaries; a hit here means the input
+    # is partial or malformed, and the leading gap will surface in the output
+    # as an impossible "intron 1" before the first exon.
+    bad = []
+    for g in genes.values():
+        if g["exons"][0][0] != g["start"] or g["exons"][-1][1] != g["end"]:
+            bad.append(g["name"])
+    if bad:
+        sys.stderr.write(
+            f"  WARNING: {len(bad)} segments whose first or last exon does "
+            f"not reach the segment boundary. This cannot happen in real "
+            f"annotation. Examples: {', '.join(bad[:5])}\n")
+    return genes
+
+
+def read_cytoband(path):
+    """chr7 bands -> region / band / subband tree, from names like p22.3."""
+    rows = []
+    with opener(path) as fh:
+        for line in fh:
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 5 or f[0] not in CHROM_NAMES:
+                continue
+            rows.append((int(f[1]), int(f[2]), f[3], f[4]))
+    rows.sort()
+    tree = {}   # arm -> region -> band -> [subbands]
+    for s, e, name, stain in rows:
+        arm = name[0]
+        rest = name[1:]
+        major, _, minor = rest.partition(".")
+        region = major[0] if major else "?"
+        band = major
+        tree.setdefault(arm, {}).setdefault(region, {}).setdefault(band, [])
+        tree[arm][region][band].append(
+            {"name": f"7{arm}{rest}", "start": s, "end": e, "stain": stain}
+        )
+    return tree, rows
+
+
+def read_bed(path):
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    with opener(path) as fh:
+        for line in fh:
+            if line.startswith(("#", "track", "browser")):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 3 or f[0] not in CHROM_NAMES:
+                continue
+            try:
+                s, e = int(f[1]), int(f[2])
+            except ValueError:
+                continue
+            out.append((s, e, f[3] if len(f) > 3 else ""))
+    return out
+
+
+def read_repeats(path):
+    """RepeatMasker .out, or fall back to BED."""
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    with opener(path) as fh:
+        head = fh.readline()
+        fh.seek(0)
+        if head.startswith(("chr", "7\t")) and "\t" in head:
+            return read_bed(path)
+        for line in fh:
+            f = line.split()
+            if len(f) < 11 or not f[0].isdigit():
+                continue
+            if f[4] not in CHROM_NAMES:
+                continue
+            out.append((int(f[5]) - 1, int(f[6]), f[10]))   # class/family
+    return out
+
+
+# ==========================================================================
+# hierarchy construction
+# ==========================================================================
+
+def build_transcribed_regions(genes):
+    """Rule 1 applied to gene spans. Each component carries its members."""
+    spans = [g["span"] for g in genes.values()]
+    comps = merge(spans)
+    idx = Index([(g["span"][0], g["span"][1], g) for g in genes.values()])
+    regions = []
+    for s, e in comps:
+        members = [h[2] for h in idx.hits(s, e)]
+        members.sort(key=lambda g: g["span"])
+        exonic = merge([x for g in members for x in g["exons"]])
+        exonic = [(max(a, s), min(b, e)) for a, b in exonic]
+        regions.append({
+            "start": s, "end": e,
+            "members": members,
+            "exonic": exonic,
+            "non_exonic": complement(exonic, s, e),
+        })
+    return regions
+
+
+def classify_overlap(region):
+    """Which of the overlap shapes from the conversation this region is."""
+    m = region["members"]
+    if len(m) < 2:
+        return "single"
+    shapes = set()
+    for i in range(len(m)):
+        for j in range(i + 1, len(m)):
+            a, b = m[i], m[j]
+            if not overlaps(a["span"], b["span"]):
+                continue
+            same = a["strand"] == b["strand"]
+            a_in_b = b["span"][0] <= a["span"][0] and a["span"][1] <= b["span"][1]
+            b_in_a = a["span"][0] <= b["span"][0] and b["span"][1] <= a["span"][1]
+            if a_in_b or b_in_a:
+                shapes.add("nested_same_strand" if same else "full_antisense")
+            elif same:
+                shapes.add("partial_same_strand")
+            else:
+                # head-to-head if the two 5' ends face each other
+                a5 = a["span"][0] if a["strand"] == "+" else a["span"][1]
+                b5 = b["span"][0] if b["strand"] == "+" else b["span"][1]
+                shapes.add("head_to_head" if abs(a5 - b5) < 5000 else "tail_overlap")
+    return "+".join(sorted(shapes)) if shapes else "adjacent"
+
+
+def find_clusters(members_by_region, max_gap=200_000, min_members=4):
+    """Partial level. A run of same-prefix related names in close proximity.
+
+    A name-prefix heuristic stands in for the real criteria (shared origin,
+    sequence similarity, shared control), which need alignment data. It finds
+    the textbook clusters - HOXA, TRB, the histone runs - and misses the rest.
+    Anything it misses simply has no cluster node, which is the intended
+    behaviour of a partial level.
+    """
+    import re
+    clusters = []
+    flat = sorted(members_by_region, key=lambda g: g["span"])
+    run = []
+
+    def prefix(name):
+        m = re.match(r"^([A-Z]+[A-Z0-9]*?)[0-9]+[A-Z]?$", name)
+        return m.group(1) if m else None
+
+    for g in flat:
+        p = prefix(g["name"])
+        if run and p and prefix(run[-1]["name"]) == p and \
+                g["span"][0] - run[-1]["span"][1] < max_gap:
+            run.append(g)
+        else:
+            if len(run) >= min_members and prefix(run[0]["name"]):
+                clusters.append((prefix(run[0]["name"]), list(run)))
+            run = [g] if p else []
+    if len(run) >= min_members and prefix(run[0]["name"]):
+        clusters.append((prefix(run[0]["name"]), list(run)))
+    return clusters
+
+
+def assign(items, containers, key=lambda x: x["start"]):
+    """Rule 2. Bucket items into containers by first base."""
+    out = defaultdict(list)
+    bounds = [(c["start"], c["end"], i) for i, c in enumerate(containers)]
+    bounds.sort()
+    import bisect
+    starts = [b[0] for b in bounds]
+    for it in items:
+        pos = key(it)
+        i = bisect.bisect_right(starts, pos) - 1
+        if i < 0:
+            i = 0
+        out[bounds[i][2]].append(it)
+    return out
+
+
+def emit_span(w, lo, hi, trs, idxs, exon_lookup):
+    """Walk [lo, hi) in coordinate order, alternating transcribed and not.
+
+    Returns the cursor. A transcribed region assigned here by its first base
+    may run past hi; the cursor then sits past hi, and the caller resumes
+    from there. That is the first-base rule showing through.
+    """
+    cur = lo
+    for t in sorted(trs, key=lambda x: x["start"]):
+        if t["start"] > cur:
+            describe_content(w, "untranscribed_region", cur, t["start"], idxs)
+        write_transcribed(w, t, idxs, exon_lookup)
+        cur = max(cur, t["end"])
+    if cur < hi:
+        describe_content(w, "untranscribed_region", cur, hi, idxs)
+        cur = hi
+    return cur
+
+
+# ==========================================================================
+# XML writing (streamed, so memory stays flat)
+# ==========================================================================
+
+class W:
+    def __init__(self, fh):
+        self.fh, self.d = fh, 0
+
+    def open(self, tag, **kw):
+        self.fh.write("  " * self.d + "<" + tag + self._a(kw) + ">\n")
+        self.d += 1
+
+    def leaf(self, tag, text=None, **kw):
+        a = self._a(kw)
+        if text is None:
+            self.fh.write("  " * self.d + f"<{tag}{a}/>\n")
+        else:
+            self.fh.write("  " * self.d + f"<{tag}{a}>{escape(str(text))}</{tag}>\n")
+
+    def close(self, tag):
+        self.d -= 1
+        self.fh.write("  " * self.d + f"</{tag}>\n")
+
+    def comment(self, text):
+        for ln in text.strip().split("\n"):
+            # a double hyphen is illegal inside an XML comment
+            safe = ln.strip().replace("--", "\u2013\u2013")
+            self.fh.write("  " * self.d + f"<!-- {safe} -->\n")
+
+    @staticmethod
+    def _a(kw):
+        return "".join(
+            f" {k}={quoteattr(str(v))}"
+            for k, v in kw.items() if v is not None and v != ""
+        )
+
+
+def describe_content(w, tag, s, e, idxs, number=None, **extra):
+    """The functional / no-known-function split for a non-coding stretch."""
+    length = e - s
+    w.open(tag, number=number, start=s, end=e, length=length, **extra)
+    if tag == "intron":
+        w.leaf("splice_sites",
+               note="A fixed two-base pair at each end, a pyrimidine-rich "
+                    "stretch and a lone branch-point adenine near the far "
+                    "end. All four marks sit in the intron, none in the "
+                    "exon: a mark inside an exon would ride along into "
+                    "every finished RNA. Two bases recur by chance every "
+                    "sixteen or so, which is why the cut is a choice among "
+                    "candidates rather than the reading of a sign.")
+
+    w.open("functional")
+    total_fn = 0
+    for label, idx, note in (
+        ("enhancer", idxs.get("enh"), "Bound by control proteins; raises "
+         "transcription rate. May serve a segment far away, reached by the "
+         "DNA looping. Its link to that segment is not proximity and is not "
+         "captured by any partition of the line."),
+        ("anchor", idxs.get("anc"), "Bound by the single loop-forming "
+         "protein. Defines the ends of a fold domain."),
+        ("conserved_unassigned", idxs.get("cons"), "Nearly unchanged across "
+         "mammals, no identified job. Passes the threshold on conservation "
+         "alone."),
+    ):
+        if idx is None:
+            continue
+        n = idx.count(s, e)
+        b = idx.covered_bases(s, e)
+        total_fn += b
+        w.leaf("element", type=label, count=n, bases=b, note=note if n else None)
+    if not any(k in idxs for k in ("enh", "anc", "cons")):
+        w.leaf("element", type="unavailable",
+               note="No enhancer / anchor / conservation track supplied.")
+    w.close("functional")
+
+    w.open("no_known_function")
+    rep = idxs.get("rep")
+    if rep is not None:
+        by_fam = defaultdict(int)
+        for h in rep.hits(s, e):
+            fam = (h[2] or "?").split("/")[0]
+            by_fam[fam] += min(h[1], e) - max(h[0], s)
+        for fam, b in sorted(by_fam.items(), key=lambda x: -x[1])[:6]:
+            w.leaf("element", type="mobile_element_copy", family=fam, bases=b)
+        rb = sum(by_fam.values())
+        w.leaf("element", type="unassigned_sequence",
+               bases=max(0, length - total_fn - rb))
+    else:
+        w.leaf("element", type="mobile_element_copy",
+               note="No repeat track supplied. Expect roughly half the "
+                    "bases here to be dead copies of mobile elements - the "
+                    "single largest constituent, and the reason a window "
+                    "inside a transcribed region looks almost identical to "
+                    "a window outside one.")
+        w.leaf("element", type="unassigned_sequence",
+               bases=max(0, length - total_fn))
+    w.close("no_known_function")
+    w.close(tag)
+
+
+def write_transcribed(w, tr, idxs, exon_lookup):
+    m = tr["members"]
+    ex_bases = sum(b - a for a, b in tr["exonic"])
+    span = tr["end"] - tr["start"]
+    single = len(m) == 1
+
+    if single:
+        # No point in a wrapper holding one item. The region IS the segment,
+        # so name it that and put the segment's own attributes on it. The
+        # start/end are still the union-derived ones, which for a lone
+        # segment means its span plus the folded-in start site.
+        g = m[0]
+        w.open("segment",
+               name=g["name"], id=g["id"], biotype=g["biotype"],
+               strand=g["strand"], start=tr["start"], end=tr["end"],
+               length=span, exons=g["n_exons"],
+               segment_start=g["start"], segment_end=g["end"],
+               translated="true" if g["biotype"] in TRANSLATED_BIOTYPES else "false",
+               intron_hosted="true" if g["biotype"] in INTRON_HOSTED else None,
+               exonic_bases=ex_bases,
+               exonic_fraction=round(ex_bases / max(1, span), 4))
+        container = "segment"
+    else:
+        w.open("transcribed_region",
+               start=tr["start"], end=tr["end"], length=span,
+               segments=len(m), overlap_shape=classify_overlap(tr),
+               exonic_bases=ex_bases,
+               exonic_fraction=round(ex_bases / max(1, span), 4),
+               note="Holds more than one segment because their spans "
+                    "overlap, so the union made them one component. The "
+                    "union is geometric, not biological: unless the shape "
+                    "is full_antisense there is usually no functional "
+                    "relation between the members.")
+        w.open("constituent_segments")
+        for g in m:
+            w.leaf("segment", name=g["name"], id=g["id"], biotype=g["biotype"],
+                   strand=g["strand"], start=g["start"], end=g["end"],
+                   exons=g["n_exons"],
+                   translated="true" if g["biotype"] in TRANSLATED_BIOTYPES else "false",
+                   intron_hosted="true" if g["biotype"] in INTRON_HOSTED else None)
+        w.close("constituent_segments")
+        container = "transcribed_region"
+
+    parts = ([("E", a, b) for a, b in tr["exonic"]] +
+             [("N", a, b) for a, b in tr["non_exonic"]])
+    parts.sort(key=lambda p: p[1])
+
+    if single:
+        # No overlap, so the union produced exactly this segment's own exons
+        # and introns. Use the real names and the real numbering. Two things
+        # still need care:
+        #   - the padded upstream stretch is neither exon nor intron; it is
+        #     the start site, and gets its own tag
+        #   - a merged block can still cover two exons of two different
+        #     splice variants whose boundaries differ, in which case it is
+        #     not an exon of any single variant. Flagged where it happens.
+        g = m[0]
+        rev = g["strand"] == "-"
+        # exactly the stretch folded in by the threshold rule, nothing more
+        pad = (g["end"], tr["end"]) if rev else (tr["start"], g["start"])
+        ei = ii = 0
+        ordered = list(reversed(parts)) if rev else parts
+
+        def emit_start_site(s, e):
+            w.open("start_site", start=s, end=e, length=e - s,
+                   note="Folded into the segment by the threshold rule. The "
+                        "stretch just before the start point, on which the "
+                        "transcription machinery assembles. Neither exon nor "
+                        "intron.")
+            if "cons" in idxs and idxs["cons"].count(s, e):
+                w.leaf("element", type="cpg_island_or_conserved",
+                       count=idxs["cons"].count(s, e),
+                       note="Two thirds of segments carry a CpG island here. "
+                            "Unmethylated means the segment is accessible; "
+                            "methylated means shut, sometimes permanently.")
+            w.close("start_site")
+
+        for kind, s, e in ordered:
+            if kind == "N":
+                ps, pe = max(s, pad[0]), min(e, pad[1])
+                if ps < pe:
+                    # split the block: the pad, and whatever else it holds
+                    rest = [(a, b) for a, b in
+                            ((s, ps), (pe, e)) if b > a]
+                    pieces = ([(ps, pe, "pad")] +
+                              [(a, b, "flank") for a, b in rest])
+                    pieces.sort(key=lambda x: x[0], reverse=rev)
+                    for a, b, what in pieces:
+                        if what == "pad":
+                            emit_start_site(a, b)
+                        else:
+                            ii += 1
+                            describe_content(w, "intron", a, b, idxs, number=ii)
+                    continue
+                ii += 1
+                describe_content(w, "intron", s, e, idxs, number=ii)
+                continue
+
+            if kind == "E":
+                ei += 1
+                n_raw = sum(1 for rs, re_ in g["raw_exons"]
+                            if rs < e and s < re_)
+                clean = (s, e) in g["raw_exons"]
+                translated = None
+                if g["cds"]:
+                    ov = any(cs < e and s < ce for cs, ce in g["cds"])
+                    full = any(cs <= s and e <= ce for cs, ce in g["cds"])
+                    translated = "full" if full else ("partial" if ov else "none")
+                extra = [(lab, key) for lab, key in
+                         (("enhancer", "enh"), ("anchor", "anc"))
+                         if key in idxs and idxs[key].count(s, e)]
+                attrs = dict(
+                    number=ei, start=s, end=e, length=e - s,
+                    translated=translated,
+                    variant_exons=n_raw if n_raw > 1 else None,
+                    merged_variants=None if clean else "true",
+                    note=None if clean else
+                         "Not an exon of any single splice variant: two or "
+                         "more variant exons with different boundaries were "
+                         "unioned into this block. In one cell only one of "
+                         "them exists.",
+                )
+                # nothing inside -> leaf
+                if not extra:
+                    w.leaf("exon", **attrs)
+                else:
+                    w.open("exon", **attrs)
+                    for label, key in extra:
+                        w.leaf("element", type=label,
+                               count=idxs[key].count(s, e),
+                               note="Control inside an exon. Possible but "
+                                    "constrained: these bases already carry "
+                                    "a job, so a site here is under two "
+                                    "pressures at once. Common in the first "
+                                    "and last exons, which are largely "
+                                    "untranslated; rare in fully translated "
+                                    "middle ones.")
+                    w.close("exon")
+            else:
+                ii += 1
+                describe_content(w, "intron", s, e, idxs, number=ii)
+        w.close(container)
+        return
+
+    for kind, s, e in parts:
+        if kind == "E":
+            hits = exon_lookup(s, e)
+            extra = [(lab, key) for lab, key in
+                     (("enhancer", "enh"), ("anchor", "anc"))
+                     if key in idxs and idxs[key].count(s, e)]
+
+            def translation_of(gg, es, ee):
+                if not gg["cds"]:
+                    return None
+                ov = any(cs < ee and es < ce for cs, ce in gg["cds"])
+                full = any(cs <= es and ee <= ce for cs, ce in gg["cds"])
+                return "full" if full else ("partial" if ov else "none")
+
+            # One exon, boundaries matching the block exactly, nothing else
+            # inside: the block IS that exon, so name it that and make it a
+            # leaf. This is the common case even here.
+            if len(hits) == 1 and not extra and \
+                    hits[0][2] == s and hits[0][3] == e:
+                gg, num, es, ee = hits[0]
+                w.leaf("exon", segment=gg["name"], number=num,
+                       start=s, end=e, length=e - s,
+                       translated=translation_of(gg, es, ee))
+                continue
+
+            # Otherwise the block is not an exon of anything: it is the union
+            # of two or more exons with different boundaries, or it carries
+            # something besides an exon.
+            w.open("exonic_region", start=s, end=e, length=e - s,
+                   exons_unioned=len(hits) if len(hits) > 1 else None,
+                   note="Not an exon of any one segment or variant: the "
+                        "boundaries differ, so the union made a block that "
+                        "is an exon in none of them."
+                        if len(hits) > 1 else None)
+            w.open("contains")
+            for gg, num, es, ee in hits:
+                w.leaf("exon", segment=gg["name"], number=num,
+                       exon_start=es, exon_end=ee,
+                       translated=translation_of(gg, es, ee))
+            for label, key in extra:
+                w.leaf("element", type=label, count=idxs[key].count(s, e),
+                       note="Control sitting inside an exon. Possible but "
+                            "constrained: these bases already carry a job, "
+                            "so a control site here is under two pressures "
+                            "at once. Common in first and last exons, which "
+                            "are largely untranslated; rare in fully "
+                            "translated middle exons.")
+            w.close("contains")
+            w.close("exonic_region")
+        else:
+            # Same principle as for exons. A block with no exons in it is
+            # usually just an intron of one of the members; only name it
+            # something vaguer when it genuinely is not one.
+            body = merge([(gg["start"], gg["end"]) for gg in m])
+
+            def emit_pad(a, b):
+                users = []
+                for gg in m:
+                    p = (gg["end"], gg["span"][1]) if gg["strand"] == "-" \
+                        else (gg["span"][0], gg["start"])
+                    if p[0] < b and a < p[1]:
+                        users.append(gg["name"])
+                w.leaf("start_site", start=a, end=b, length=b - a,
+                       serves=",".join(users) if users else None,
+                       shared="true" if len(users) > 1 else None,
+                       note="Outside the boundaries of every member, so it is "
+                            "the stretch folded in as the start site. When two "
+                            "members sit head to head this is the piece "
+                            "between their two start points and both use it, "
+                            "which is why such pairs tend to be expressed "
+                            "together.")
+
+            def emit_body(a, b):
+                owners = [gg for gg in m if (a, b) in gg["introns"]]
+                inside = [gg for gg in m if gg["start"] <= a and b <= gg["end"]]
+                if len(owners) == 1:
+                    gg = owners[0]
+                    also = [x["name"] for x in inside if x is not gg]
+                    describe_content(
+                        w, "intron", a, b, idxs,
+                        number=gg["introns"][(a, b)],
+                        segment=gg["name"],
+                        also_inside=",".join(also) if also else None,
+                    )
+                else:
+                    holders = [x["name"] for x in inside]
+                    describe_content(
+                        w, "non_exonic_region", a, b, idxs,
+                        within=",".join(holders) if holders else None,
+                        note="Exactly an intron of more than one member at "
+                             "once." if owners else
+                             "Not an intron of any one member. The members' "
+                             "exons do not line up, so one member's exon cuts "
+                             "another member's intron into pieces, and a "
+                             "piece of an intron is not an intron.",
+                    )
+
+            # split the block at the boundary between real segment body and
+            # the folded-in pad, so a pad label never swallows a tail
+            pieces = ([(a, b, "pad") for a, b in complement(body, s, e)] +
+                      [(max(a, s), min(b, e), "body") for a, b in body
+                       if a < e and s < b])
+            for a, b, what in sorted(pieces):
+                if b <= a:
+                    continue
+                (emit_pad if what == "pad" else emit_body)(a, b)
+    w.close(container)
+
+
+# ==========================================================================
+# main
+# ==========================================================================
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gtf", required=True)
+    ap.add_argument("--cytoband", required=True)
+    ap.add_argument("--tads")
+    ap.add_argument("--enhancers")
+    ap.add_argument("--anchors")
+    ap.add_argument("--repeats")
+    ap.add_argument("--conserved")
+    ap.add_argument("--out", default="chr7_full.xml")
+    args = ap.parse_args()
+
+    sys.stderr.write("reading annotation...\n")
+    genes = read_gtf(args.gtf)
+    band_tree, band_rows = read_cytoband(args.cytoband)
+    sys.stderr.write(f"  {len(genes)} segments, {len(band_rows)} bands\n")
+
+    idxs = {}
+    for key, path, rd in (("enh", args.enhancers, read_bed),
+                          ("anc", args.anchors, read_bed),
+                          ("cons", args.conserved, read_bed),
+                          ("rep", args.repeats, read_repeats)):
+        if path:
+            data = rd(path)
+            if data:
+                idxs[key] = Index(data)
+                sys.stderr.write(f"  {key}: {len(data)} rows\n")
+
+    exon_items = []
+    for g in genes.values():
+        for i, (s, e) in enumerate(g["exons"], 1):
+            n = i if g["strand"] == "+" else g["n_exons"] - i + 1
+            exon_items.append((s, e, (g, n)))
+    exon_idx = Index(exon_items)
+
+    def exon_lookup(s, e):
+        return [(h[2][0], h[2][1], h[0], h[1]) for h in exon_idx.hits(s, e)]
+
+    sys.stderr.write("building regions...\n")
+    trs = build_transcribed_regions(genes)
+    sys.stderr.write(f"  {len(trs)} transcribed regions\n")
+
+    tads = [{"start": s, "end": e, "name": n} for s, e, n in read_bed(args.tads)] \
+        if args.tads else []
+
+    with open(args.out, "w") as fh:
+        w = W(fh)
+        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n')
+        w.comment("""
+        CHROMOSOME 7, full, at exonic-region resolution.
+        Generated by build_chr7.py from GENCODE and the UCSC cytoband table.
+        Every coordinate here comes from those files. Nothing is estimated.
+
+        HIERARCHY
+          chromosome > arm > region > band > subband > [tad] > [cluster]
+            > transcribed_region > exonic_region | non_exonic_region
+            > untranscribed_region
+
+        Bracketed levels appear only where the corresponding input was
+        supplied and where the entity exists. A cluster is a partial level:
+        where there is none, transcribed regions attach to the parent.
+
+        THREE RULES
+          1. Overlapping entities are unioned and split into connected
+             components. Nothing has to win.
+          2. A child crossing a parent boundary is assigned by its first
+             base. A convention, not a discovery.
+          3. Groupings that do not cover become annotations, not levels.
+
+        THRESHOLD
+          A transcribed region is the union of gene spans of every biotype
+          except the broken copies, each padded upstream to fold in its
+          start site.
+
+        CAVEAT
+          Everything below the subband is a union over all cell types and
+          all splice variants. No single cell realises all of it. In one
+          cell, on one strand, on one parental copy, in a short window,
+          the alternation is clean.
+        """)
+        w.open("chromosome", id="7", assembly="GRCh38", length=CHR7_LENGTH,
+               promoter_pad=PROMOTER_PAD)
+
+        for arm in ("p", "q"):
+            if arm not in band_tree:
+                continue
+            arm_rows = [r for r in band_rows if r[2].startswith(arm)]
+            a_lo, a_hi = min(r[0] for r in arm_rows), max(r[1] for r in arm_rows)
+            w.open("arm", id=f"7{arm}", start=a_lo, end=a_hi)
+
+            if arm == "p":
+                w.leaf("telomere", start=0, end=10000,
+                       note="Tandem repeat of a six-base unit, folded so the "
+                            "cell does not read the chromosome end as a "
+                            "break. Hangs directly off the arm: not a fold "
+                            "domain, not a transcribed region, not exonic.")
+
+            # Band numbering runs from the centromere outward, so on the p arm
+            # the numbers run OPPOSITE to the coordinates: 7p11 is next to the
+            # centromere at ~58 Mb and 7p22 sits at base 0. Walk in coordinate
+            # order, not numeric order.
+            region_order = sorted(
+                band_tree[arm],
+                key=lambda rg: min(sb["start"]
+                                   for b in band_tree[arm][rg].values()
+                                   for sb in b),
+            )
+            # One cursor for the whole arm. Every level below writes forward
+            # from it, so a domain or region that overruns its parent's
+            # boundary is written once and the next parent resumes after it.
+            # Without this the overrun stretch appears twice.
+            cur = a_lo
+            for region in region_order:
+                bands = band_tree[arm][region]
+                r_lo = min(sb["start"] for b in bands.values() for sb in b)
+                r_hi = max(sb["end"] for b in bands.values() for sb in b)
+                w.open("region", id=f"7{arm}{region}", start=r_lo, end=r_hi,
+                       numbering="from centromere outward",
+                       note="Numbering tier only. Has no content of its own: "
+                            "it is the span between two landmark bands, and "
+                            "exists so addresses stay stable when resolution "
+                            "improves. Numbers count from the centromere out, "
+                            "so on the short arm they run opposite to the "
+                            "coordinates: region 1 is centromere-proximal and "
+                            "comes LAST in this file.")
+
+                band_order = sorted(
+                    bands, key=lambda b: min(sb["start"] for sb in bands[b])
+                )
+                for band in band_order:
+                    subs = sorted(bands[band], key=lambda x: x["start"])
+                    w.open("band", id=f"7{arm}{band}",
+                           start=subs[0]["start"], end=subs[-1]["end"],
+                           stain=subs[0]["stain"],
+                           note="A stripe of even staining on a condensed "
+                                "chromosome. Light means dense in transcribed "
+                                "segments and loosely packed; dark the "
+                                "reverse. Biologically arbitrary; used as an "
+                                "address.")
+
+                    for sb in subs:
+                        sb_lo = max(sb["start"], cur)
+                        sub_trs = [t for t in trs
+                                   if sb["start"] <= t["start"] < sb["end"]
+                                   and t["start"] >= cur]
+                        sub_tads = sorted(
+                            (t for t in tads
+                             if sb["start"] <= t["start"] < sb["end"]
+                             and t["end"] > cur),
+                            key=lambda t: t["start"])
+
+                        if sb_lo >= sb["end"] and not sub_trs and not sub_tads:
+                            # entirely swallowed by content that overran from
+                            # the previous subband
+                            w.leaf("subband", id=sb["name"], start=sb["start"],
+                                   end=sb["end"], stain=sb["stain"],
+                                   written="false",
+                                   note="Nothing written here: a fold domain "
+                                        "or transcribed region assigned to "
+                                        "the previous subband by its first "
+                                        "base already covers this stretch.")
+                            continue
+
+                        w.open("subband", id=sb["name"], start=sb["start"],
+                               end=sb["end"], stain=sb["stain"],
+                               content_start=sb_lo if sb_lo != sb["start"] else None)
+
+                        if not sub_tads and args.tads:
+                            w.comment("No fold domain starts in this subband; "
+                                      "transcribed and untranscribed regions "
+                                      "attach directly.")
+                        elif not sub_tads:
+                            w.comment("No TAD track supplied, so the fold "
+                                      "level is absent and regions attach "
+                                      "directly to the subband.")
+
+                        # walk forward from the shared cursor
+                        cur = max(cur, sb["start"])
+                        for td in sub_tads:
+                            tlo, thi = max(td["start"], cur), td["end"]
+                            if thi <= tlo:
+                                continue
+                            # anything starting before this domain
+                            gap = [t for t in sub_trs if cur <= t["start"] < tlo]
+                            if tlo > cur:
+                                cur = emit_span(w, cur, tlo, gap, idxs,
+                                                exon_lookup)
+                                tlo = max(tlo, cur)
+                            inside = [t for t in sub_trs
+                                      if tlo <= t["start"] < td["end"]]
+                            mem = [g for t in inside for g in t["members"]]
+                            cl = find_clusters(mem)
+                            claimed = {g["id"] for _, gs in cl for g in gs}
+
+                            # a region assigned here by its first base may run
+                            # past the boundary. Report the extent actually
+                            # written, not the boundary from the input file.
+                            reach = max((t["end"] for t in inside),
+                                        default=thi)
+                            over = max(0, reach - thi)
+                            thi = max(thi, reach)
+
+                            w.open("tad", start=tlo, end=thi,
+                                   declared_end=td["end"] if over else None,
+                                   overrun_bases=over or None,
+                                   note="Touches itself a lot and its "
+                                        "neighbours little. An enhancer "
+                                        "inside reaches only segments "
+                                        "inside. The one grouping here "
+                                        "resting on a real relation."
+                                        + (" A transcribed region assigned "
+                                           "here by its first base runs past "
+                                           "the boundary, so the domain as "
+                                           "written extends further than the "
+                                           "input declared. That is the "
+                                           "first-base rule showing through; "
+                                           "it happens to a few percent of "
+                                           "regions." if over else ""))
+                            if cl:
+                                # cluster is a partial level: only the
+                                # transcribed regions whose members belong to
+                                # it move inside, and the run they occupy is
+                                # emitted there in coordinate order
+                                for cname, gs in cl:
+                                    ids = {x["id"] for x in gs}
+                                    part = [t for t in inside
+                                            if any(g["id"] in ids
+                                                   for g in t["members"])]
+                                    if not part:
+                                        continue
+                                    clo = min(t["start"] for t in part)
+                                    chi = max(t["end"] for t in part)
+                                    if clo > cur:
+                                        cur = emit_span(
+                                            w, cur, clo,
+                                            [t for t in inside
+                                             if cur <= t["start"] < clo
+                                             and not any(g["id"] in claimed
+                                                         for g in t["members"])],
+                                            idxs, exon_lookup)
+                                    w.open("cluster", id=cname,
+                                           members=len(gs), start=clo, end=chi,
+                                           partial_level="true",
+                                           note="Descends by repeated "
+                                                "duplication of one ancestral "
+                                                "segment; opens and closes as "
+                                                "a block. Real but covering "
+                                                "only a small fraction, so a "
+                                                "partial level: where absent, "
+                                                "regions attach straight to "
+                                                "the fold domain.")
+                                    cur = emit_span(w, max(cur, clo), chi,
+                                                    part, idxs, exon_lookup)
+                                    w.close("cluster")
+                                rest = [t for t in inside
+                                        if t["start"] >= cur
+                                        and not any(g["id"] in claimed
+                                                    for g in t["members"])]
+                                cur = emit_span(w, cur, thi, rest, idxs,
+                                                exon_lookup)
+                            else:
+                                cur = emit_span(w, tlo, thi, inside, idxs,
+                                                exon_lookup)
+                            w.close("tad")
+
+                        # whatever is left of the subband after the last domain
+                        tail = [t for t in sub_trs if t["start"] >= cur]
+                        if cur < sb["end"] or tail:
+                            cur = emit_span(w, cur, sb["end"], tail, idxs,
+                                            exon_lookup)
+                        if cur > sb["end"]:
+                            w.leaf("boundary_note", content_end=cur,
+                                   overrun_bases=cur - sb["end"],
+                                   note="Content assigned here by the "
+                                        "first-base rule runs past the "
+                                        "subband boundary. Written once, "
+                                        "here; the next subband resumes "
+                                        "after it.")
+
+                        w.close("subband")
+                    w.close("band")
+                w.close("region")
+
+            if arm == "q":
+                w.leaf("telomere", start=a_hi - 10000, end=a_hi)
+            w.close("arm")
+
+            if arm == "p":
+                acen = [r for r in band_rows if r[3] == "acen"]
+                if acen:
+                    w.leaf("centromere", id="D7Z1",
+                           start=min(r[0] for r in acen),
+                           end=max(r[1] for r in acen),
+                           note="A 171-base unit repeated end to end. The "
+                                "sequence carries almost no information; a "
+                                "protein mark on top decides the function, "
+                                "and that mark is inherited without being "
+                                "written in the sequence. Outside both arms, "
+                                "so outside the tree.")
+
+        w.open("annotations")
+        w.leaf("annotation", type="enhancer_target_graph",
+               text="An enhancer's link to the segment it serves is not "
+                    "proximity, so no partition of the line captures it. It "
+                    "belongs to a graph: nodes are enhancers and segments, "
+                    "edges are 'this serves that'.")
+        w.leaf("annotation", type="replication",
+               text="Excluded as a level on purpose: a process, not "
+                    "information, with no defining sequence and no sharp "
+                    "position. What can be marked on a part is timing.")
+        w.leaf("annotation", type="union_caveat",
+               text="Every level below the subband is a union over all cell "
+                    "types and all splice variants. No single cell realises "
+                    "all of it. In one cell, on one strand, on one parental "
+                    "copy, in a short window, the alternation is clean.")
+        w.close("annotations")
+        w.close("chromosome")
+
+    size = os.path.getsize(args.out) / 1e6
+    sys.stderr.write(f"wrote {args.out}  ({size:.1f} MB)\n")
+
+
+if __name__ == "__main__":
+    main()

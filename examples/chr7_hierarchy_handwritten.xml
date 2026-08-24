@@ -1,0 +1,439 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+  ==========================================================================
+  CHROMOSOME 7 - HIERARCHY (short arm worked out)
+  ==========================================================================
+
+  STATUS OF THE NUMBERS
+    Coordinates and counts carry an attribute est="true" when they are my
+    estimate rather than a figure I looked up. Treat every est="true" value
+    as an order of magnitude, not a datum. Band boundaries are themselves
+    approximate by nature: they were drawn from a stained image and only
+    later mapped onto base numbers.
+
+  THE THREE RULES THIS TREE OBEYS
+    1. UNION. Wherever entities overlap, take the union and split into
+       connected components. No entity has to "win".
+    2. FIRST-BASE ASSIGNMENT. A child that crosses a parent boundary is
+       assigned by the position of its first base. This is a convention,
+       not a discovery.
+    3. NON-COVERING GROUPINGS HANG OFF THE TREE. A grouping that is real
+       but partial does not become a level; it becomes an annotation.
+
+  THRESHOLD USED FOR "TRANSCRIBED"
+    Everything KNOWN TO HAVE A FUNCTION - not only everything whose
+    function is known. Sequence conserved across mammals with no
+    identified job still counts. Start sites are merged into the
+    transcribed region they serve.
+
+  STANDING CAVEAT
+    Levels <tad> and below are a union over all cell types and all splice
+    variants. No single cell realises all of it.
+  ==========================================================================
+-->
+
+<chromosome id="7" assembly="GRCh38" length_bp="159345973">
+
+  <arm id="7p" name="short arm" start_bp="0" end_bp="58100000" est="true">
+
+    <!-- ===================================================================
+         NOTE ON REGION NUMBERING
+         Bands are numbered from the CENTROMERE OUTWARD. On the short arm the
+         centromere is the inner boundary, so the numbers run OPPOSITE to the
+         coordinates: 7p11 sits at ~55 Mb and 7p22 sits at base 0. Region 2
+         therefore comes first in coordinate order and region 1 comes last.
+         The regions below are given in coordinate order.
+         ===================================================================
+
+         REGION 2 - bands 21 and 22, telomere-proximal
+         A region is a numbering tier only. It has no content of its own:
+         it is the span between two landmark bands, and exists so that
+         addresses stay stable when resolution improves.
+         =================================================================== -->
+    <region id="2" start_bp="0" end_bp="16500000" est="true"
+            numbering="from centromere outward">
+
+      <band id="7p22" stain="light" start_bp="0" end_bp="7300000" est="true">
+
+        <subband id="7p22.3" start_bp="0" end_bp="2900000" est="true">
+
+          <!-- Hangs directly off the subband. Skips every level below:
+               not a TAD, not a transcribed region, not exonic. -->
+          <telomere length_bp="5000" est="true">
+            <composition>Tandem repeat of a six-base unit, folded into a
+              structure that hides the chromosome end so the cell does not
+              read it as a break. Also the expendable material that absorbs
+              the shortening at every round of replication.</composition>
+          </telomere>
+
+          <tad id="7p22.3-T1" start_bp="5000" end_bp="1100000" est="true"
+               stability="constitutive">
+
+            <transcribed_region id="TR-7p22.3-001"
+                                start_bp="150000" end_bp="212000" est="true">
+              <constituent_segments count="1">
+                <segment name="MAD1L1" product="protein"
+                         note="Spindle checkpoint component. Very long for
+                               its coding content."/>
+              </constituent_segments>
+
+              <exonic_region id="EX-001" start_bp="150000" end_bp="150430" est="true">
+                <contains>
+                  <exon segment="MAD1L1" number="1" mostly_untranslated="true"/>
+                  <cpg_island length_bp="1100" est="true"
+                              note="Overlaps the start site and the first
+                                    exon. Unmethylated in most tissues,
+                                    which is why the region is open."/>
+                  <start_site note="Merged in per the threshold rule."/>
+                </contains>
+              </exonic_region>
+
+              <non_exonic_region id="NE-001" start_bp="150430" end_bp="181000" est="true"
+                                 note="Intron 1 of MAD1L1.">
+                <functional_content>
+                  <element type="anchor" count="2" est="true"
+                           note="Bound by the single loop-forming protein.
+                                 Transcription displaces it briefly and it
+                                 rebinds behind the machinery."/>
+                  <element type="enhancer" count="1" est="true"
+                           note="Tissue-restricted."/>
+                </functional_content>
+                <no_known_function_content>
+                  <element type="mobile_element_copy" family="Alu"
+                           count="9" est="true"/>
+                  <element type="mobile_element_copy" family="LINE-1"
+                           count="2" est="true" note="Both truncated."/>
+                  <element type="short_tandem_repeat" count="4" est="true"/>
+                  <element type="unassigned_sequence" fraction="0.25" est="true"/>
+                </no_known_function_content>
+              </non_exonic_region>
+
+              <exonic_region id="EX-002" start_bp="181000" end_bp="181160" est="true">
+                <contains>
+                  <exon segment="MAD1L1" number="2" translated="true"/>
+                  <element type="splice_enhancer" count="1" est="true"
+                           note="Six to eight bases inside the exon that mark
+                                 it as a wanted candidate for retention. Same
+                                 bases also dictate amino acids - a change
+                                 can leave the protein identical and still
+                                 break the splicing."/>
+                </contains>
+              </exonic_region>
+
+              <truncated_for_brevity>
+                <note>Alternating EX / NE continue to the end of the segment.
+                  25 further exonic regions, 25 further non-exonic regions.</note>
+              </truncated_for_brevity>
+            </transcribed_region>
+
+            <untranscribed_region id="UT-7p22.3-001"
+                                  start_bp="212000" end_bp="264000" est="true"
+                                  length_bp="52000" est_length="true">
+              <functional_content>
+                <element type="enhancer" count="3" est="true"
+                         note="One serves a segment 300 kb away; the other two
+                               serve neighbours inside this TAD."/>
+                <element type="silencer" count="1" est="true"/>
+                <element type="anchor" count="2" est="true"/>
+                <element type="conserved_unassigned" count="7" est="true"
+                         note="Nearly unchanged across mammals, no identified
+                               job. Passes the threshold on conservation
+                               alone. This is the honest residue."/>
+                <element type="short_tandem_repeat" count="2" est="true"
+                         subtype="identification_marker"
+                         note="Repeat count varies widely between people;
+                               used for identity testing. No function -
+                               included because we use it."/>
+              </functional_content>
+              <no_known_function_content>
+                <element type="mobile_element_copy" family="Alu"
+                         count="55" est="true"/>
+                <element type="mobile_element_copy" family="LINE-1"
+                         count="12" est="true"/>
+                <element type="short_tandem_repeat" count="30" est="true"/>
+                <element type="pseudo_segment" count="1" est="true"
+                         note="Broken copy of a transcribed segment."/>
+                <element type="unassigned_sequence" fraction="0.30" est="true"/>
+              </no_known_function_content>
+              <summary>Roughly 10-20 percent of the interval is functional
+                by the threshold. The rest is mobile-element debris. A random
+                10 kb window here looks almost identical to a random 10 kb
+                window inside an intron above - the division separates two
+                states of the same material, not two kinds of material.</summary>
+            </untranscribed_region>
+
+            <truncated_for_brevity>
+              <note>This TAD contains 2 further transcribed regions and the
+                intervals between them.</note>
+            </truncated_for_brevity>
+          </tad>
+
+          <truncated_for_brevity>
+            <note>7p22.3 contains roughly 3 further TADs.</note>
+          </truncated_for_brevity>
+        </subband>
+
+        <subband id="7p22.2" start_bp="2900000" end_bp="5100000" est="true">
+          <truncated_for_brevity><note>Same shape.</note></truncated_for_brevity>
+        </subband>
+
+        <subband id="7p22.1" start_bp="5100000" end_bp="7300000" est="true">
+          <note>Gene-dense. Contains RAC1, CARD11, DAGLB among others.</note>
+          <truncated_for_brevity><note>Same shape.</note></truncated_for_brevity>
+        </subband>
+      </band>
+
+      <band id="7p21" stain="dark" start_bp="7300000" end_bp="16500000" est="true">
+        <subband id="7p21.3"/>
+        <subband id="7p21.2"/>
+        <subband id="7p21.1">
+          <note>Contains TWIST1, which governs skull suture closure.</note>
+        </subband>
+      </band>
+
+      <!-- 7p15 sits in REGION 1, not region 2: its first digit is 1. -->
+      <band id="7p15" stain="light" start_bp="16500000" end_bp="27500000" est="true"
+            belongs_to_region="1" note="Listed here for coordinate continuity; the
+            correct parent by the numbering scheme is region 1 below.">
+        <subband id="7p15.3"/>
+
+        <!-- ============================================================
+             The one place in this arm where position on the axis carries
+             real meaning.
+             ============================================================ -->
+        <subband id="7p15.2" start_bp="26300000" end_bp="27500000" est="true">
+
+          <tad id="7p15.2-T2" start_bp="27050000" end_bp="27260000" est="true"
+               stability="constitutive"
+               note="The cluster below sits inside a single TAD and this is
+                     not a coincidence: shared control requires that the
+                     members be together and walled off from neighbours.
+                     Nesting is cleaner here than anywhere else in the tree.">
+
+            <!-- Partial level: exists in some TADs, absent in most.
+                 Where absent, transcribed regions hang straight off the TAD. -->
+            <cluster id="HOXA" span_bp="120000" est="true"
+                     members="13" partial_level="true">
+              <justification>
+                <origin>All members descend by repeated duplication of one
+                  ancestral segment, so they are relatives.</origin>
+                <sequence>Measurably similar to each other, independent of
+                  the historical claim.</sequence>
+                <shared_control>The cluster opens and closes as one block,
+                  and enhancers inside it serve several members.</shared_control>
+              </justification>
+              <ordering>Their order along the chromosome matches the order in
+                which they act along the body axis. One of the few cases where
+                position on the axis means something.</ordering>
+
+              <transcribed_region id="TR-HOXA-A1"
+                                  start_bp="27092000" end_bp="27096000" est="true">
+                <constituent_segments count="1">
+                  <segment name="HOXA1" product="protein"/>
+                </constituent_segments>
+                <exonic_region id="EX-HOXA1-1">
+                  <contains>
+                    <exon segment="HOXA1" number="1" partly_translated="true"/>
+                    <cpg_island length_bp="1400" est="true"/>
+                  </contains>
+                </exonic_region>
+                <non_exonic_region id="NE-HOXA1-1" length_bp="1500" est="true">
+                  <functional_content>
+                    <element type="enhancer" count="1" est="true"/>
+                  </functional_content>
+                  <no_known_function_content>
+                    <element type="unassigned_sequence" fraction="0.6" est="true"
+                             note="Unusually few mobile elements. Clusters
+                                   under tight control tend to be swept
+                                   clean of insertions."/>
+                  </no_known_function_content>
+                </non_exonic_region>
+                <exonic_region id="EX-HOXA1-2">
+                  <contains>
+                    <exon segment="HOXA1" number="2" translated="true"/>
+                  </contains>
+                </exonic_region>
+              </transcribed_region>
+
+              <transcribed_region id="TR-HOXA-lnc1"
+                                  start_bp="27096000" end_bp="27100000" est="true">
+                <constituent_segments count="1">
+                  <segment name="HOTAIRM1" product="untranslated_rna"
+                           note="RNA is the product. Same internal structure
+                                 as any translated segment - exons, introns,
+                                 splicing - only nothing is translated."/>
+                </constituent_segments>
+                <overlap_note>Sits head-to-head with a neighbouring segment on
+                  the opposite strand and shares its CpG island. This is why
+                  the two are expressed together.</overlap_note>
+              </transcribed_region>
+
+              <truncated_for_brevity>
+                <note>11 further protein-coding members plus HOTTIP and
+                  further untranslated RNA segments, alternating with short
+                  untranscribed intervals.</note>
+              </truncated_for_brevity>
+            </cluster>
+          </tad>
+        </subband>
+
+        <subband id="7p15.1"/>
+      </band>
+    </region>
+
+    <!-- ===================================================================
+         REGION 1 - bands 11 to 15, centromere-proximal.
+         Numerically first, positionally last.
+         =================================================================== -->
+    <region id="1" start_bp="16500000" end_bp="58100000" est="true"
+            numbering="from centromere outward">
+
+      <band id="7p14" stain="dark" start_bp="27500000" end_bp="44000000" est="true">
+        <subband id="7p14.3"/>
+        <subband id="7p14.2"/>
+
+        <subband id="7p14.1" start_bp="41500000" end_bp="43800000" est="true">
+          <tad id="7p14.1-T1" est="true">
+            <transcribed_region id="TR-GLI3"
+                                start_bp="41960000" end_bp="42264000" est="true"
+                                length_bp="304000" est_length="true">
+              <constituent_segments count="1">
+                <segment name="GLI3" product="protein" exons="15" est="true"
+                         note="One of the largest in the arm. Patterns limbs
+                               and brain."/>
+              </constituent_segments>
+              <proportions>
+                <exonic_total_bp value="6000" est="true"/>
+                <non_exonic_total_bp value="298000" est="true"/>
+                <comment>Under two percent of the region is exonic. This is
+                  typical, not exceptional: a transcribed region is mostly
+                  intron with small exons scattered through it.</comment>
+              </proportions>
+              <boundary_note>Long enough to be a candidate for crossing a
+                subband boundary. Where that happens the first-base rule
+                applies.</boundary_note>
+            </transcribed_region>
+          </tad>
+        </subband>
+      </band>
+
+      <band id="7p13" stain="light"/>
+      <band id="7p12" stain="dark">
+        <subband id="7p12.2">
+          <note>Contains IKZF1.</note>
+        </subband>
+      </band>
+
+      <band id="7p11" stain="light" start_bp="53800000" end_bp="58100000" est="true">
+        <subband id="7p11.2" start_bp="54400000" end_bp="57500000" est="true">
+          <tad id="7p11.2-T1" est="true">
+            <transcribed_region id="TR-EGFR"
+                                start_bp="55019000" end_bp="55211000" est="true"
+                                length_bp="192000" est_length="true">
+              <constituent_segments count="1">
+                <segment name="EGFR" product="protein" exons="28" est="true"
+                         note="Growth-factor receptor. Amplified in copy
+                               number in brain tumours, hence a drug target."/>
+              </constituent_segments>
+              <exonic_region id="EX-EGFR-1">
+                <contains>
+                  <exon segment="EGFR" number="1" mostly_untranslated="true"/>
+                  <cpg_island length_bp="1200" est="true"/>
+                  <start_site/>
+                </contains>
+              </exonic_region>
+              <non_exonic_region id="NE-EGFR-1" length_bp="123000" est="true"
+                                 note="Intron 1. Alone it is roughly two
+                                       thirds of the whole region.">
+                <functional_content>
+                  <element type="enhancer" count="4" est="true"/>
+                  <element type="anchor" count="5" est="true"/>
+                  <element type="conserved_unassigned" count="20" est="true"/>
+                </functional_content>
+                <no_known_function_content>
+                  <element type="mobile_element_copy" family="Alu"
+                           count="130" est="true"/>
+                  <element type="mobile_element_copy" family="LINE-1"
+                           count="30" est="true"/>
+                  <element type="unassigned_sequence" fraction="0.3" est="true"/>
+                </no_known_function_content>
+              </non_exonic_region>
+              <truncated_for_brevity>
+                <note>27 further exonic regions and their intervals.</note>
+              </truncated_for_brevity>
+            </transcribed_region>
+          </tad>
+        </subband>
+      </band>
+    </region>
+  </arm>
+
+  <!-- =====================================================================
+       OUTSIDE THE ARM
+       ===================================================================== -->
+  <centromere id="D7Z1" start_bp="58100000" end_bp="60830000" est="true">
+    <composition>A 171-base unit repeated end to end for nearly three
+      million bases. The sequence itself carries almost no information;
+      what decides the function is a protein mark sitting on top of it,
+      inherited from cell to daughter cell without being written in the
+      sequence.</composition>
+    <note>Defines where one arm ends and the other begins. Not inside
+      either arm, so not in the tree above.</note>
+  </centromere>
+
+  <arm id="7q" name="long arm" start_bp="60830000" end_bp="159345973">
+    <not_expanded>Same shape. Contains CFTR at 7q31.2, the
+      Williams-Beuren interval at 7q11.23, the parent-dependent domain at
+      7q32.2, BRAF at 7q34, and SHH with its distant ZRS enhancer at
+      7q36.3.</not_expanded>
+  </arm>
+
+  <!-- =====================================================================
+       ANNOTATIONS THAT HANG OFF THE TREE RATHER THAN SITTING IN IT
+       ===================================================================== -->
+  <annotations>
+
+    <annotation type="constituent_mapping">
+      For every exonic and non-exonic region, the list of which exons and
+      introns of which segments and which splice variants composed it. This
+      is the bulk of the information, and it is the relation between the
+      partition and the original segments. Most rows are trivial - one part,
+      one item - and only the overlaps produce interesting rows.
+    </annotation>
+
+    <annotation type="enhancer_target_graph">
+      An enhancer's link to the segment it serves is not a link of proximity
+      on the axis, so no partition of the line captures it. It belongs to a
+      different map, a graph: nodes are enhancers and segments, edges are
+      "this serves that". An enhancer may sit inside an intron of one segment
+      and drive a segment a million bases away.
+    </annotation>
+
+    <annotation type="mobile_element_density">
+      Not a node and not an entry in the functional list, but a property
+      marked on each part: what fraction of it is mobile-element copies and
+      from which family. Without this the description would never say what
+      ninety percent of the bases are made of. Note also that a fraction of
+      anchors and enhancers ARE recruited mobile-element copies - they are
+      classified by present state, not by origin.
+    </annotation>
+
+    <annotation type="replication">
+      Deliberately excluded as a level: replication is a process, not
+      information, its origins have no defining sequence and no sharp
+      position. What can be marked on a part is timing - early or late -
+      which is a property of the whole interval rather than an item in it.
+    </annotation>
+
+    <annotation type="known_incompatibilities">
+      Region, band and subband nest perfectly in each other and in nothing
+      else. A TAD may cross a subband; a transcribed region may cross a band.
+      Both are a few percent and are resolved by the first-base rule. TAD
+      against transcribed region is the one alignment in this tree that is
+      not accidental - both derive from how open the packing is - and fewer
+      than three percent of regions get cut.
+    </annotation>
+
+  </annotations>
+</chromosome>
