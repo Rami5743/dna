@@ -50,6 +50,9 @@ TREE_TAGS = [
     "chromosome", "arm", "region", "band", "subband", "tad", "cluster",
     "transcribed_region", "untranscribed_region", "segment", "start_site",
     "exon", "intron", "exonic_region", "non_exonic_region",
+    # the relevance split inside an intron or an untranscribed region
+    "enhancer", "silencer", "anchor", "cpg_island", "conserved_unassigned",
+    "control_region", "no_function_region",
     "telomere", "centromere",
 ]
 TRUNC_TAGS = {"truncated_for_brevity", "not_expanded"}
@@ -392,6 +395,25 @@ def count(node):
     return 1 + sum(count(k) for k in node["kids"])
 
 
+def subtree(node, wanted):
+    """The node with this id, with its ancestors kept above it so the reader
+    still sees where it sits. Ancestors keep only the path, not their other
+    children."""
+    if node["nm"] == wanted:
+        return node
+    for k in node["kids"]:
+        found = subtree(k, wanted)
+        if found is not None:
+            trimmed = dict(node)
+            trimmed["kids"] = [found]
+            trimmed["notes"] = node["notes"] + [
+                ["הצגה חלקית",
+                 "בדף הזה נשמר רק הענף שמוביל אל %s. שאר הענפים קיימים "
+                 "בקובץ ה-XML ואינם מוצגים כאן." % wanted]]
+            return trimmed
+    return None
+
+
 # --------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
@@ -399,6 +421,12 @@ def main():
     ap.add_argument("--xml", required=True, help="hierarchy XML to render")
     ap.add_argument("--out", required=True, help="HTML file to write")
     ap.add_argument("--title", default=None, help="override the page title")
+    ap.add_argument("--subtree", default=None, metavar="ID",
+                    help="keep only the node with this id and everything under "
+                         "it, with its ancestors above it for context. The "
+                         "relevance split multiplies the node count, and a "
+                         "whole chromosome at that resolution makes a page too "
+                         "large to carry its own data.")
     args = ap.parse_args()
 
     raw = open(args.xml, encoding="utf-8").read()
@@ -416,6 +444,11 @@ def main():
     # invented coordinate - it is what "length" of the root means.
     if node["s"] is None and node["len"] is not None:
         node["s"], node["e"] = 0, node["len"]
+
+    if args.subtree:
+        node = subtree(node, args.subtree)
+        if node is None:
+            sys.exit("no node with id %r in %s" % (args.subtree, args.xml))
 
     n = count(node)
     title = args.title or ("דפדפן הגנום — כרומוזום " + root.get("id", "?"))

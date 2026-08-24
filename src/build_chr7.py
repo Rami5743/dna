@@ -482,6 +482,7 @@ def emit_span(w, lo, hi, trs, idxs, exon_lookup):
 # versions of this script did.
 # --------------------------------------------------------------------------
 INLINE_TYPE_NOTES = False
+FLAT_CONTENT = False
 
 TYPE_NOTES = {
     'splice_sites':
@@ -493,6 +494,10 @@ TYPE_NOTES = {
         "rather than the reading of a sign.",
     'no_control_track':
         "No enhancer / anchor / conservation track supplied.",
+    'none_found':
+        "The tracks were searched and nothing in this stretch passes the "
+        "threshold. A statement about what is known, not about what is "
+        "there.",
     'no_repeat_track':
         "No repeat track supplied. Expect roughly half the bases here to "
         "be dead copies of mobile elements - the single largest "
@@ -716,40 +721,82 @@ TYPE_NOTE_OF = {
     "splice_sites": ("splice_sites",),
     "boundary_note": ("boundary_note",),
     "element": ("no_control_track", "no_repeat_track", "cpg_at_start",
-                "control_in_exon"),
+                "control_in_exon", "none_found"),
 }
 
 LEVEL_ORDER = ["chromosome", "arm", "region", "band", "subband", "tad",
                "cluster", "transcribed_region", "untranscribed_region",
                "segment", "start_site", "exon", "intron", "exonic_region",
-               "non_exonic_region", "telomere", "centromere"]
+               "non_exonic_region", "enhancer", "silencer", "anchor",
+               "cpg_island", "conserved_unassigned", "control_region",
+               "no_function_region", "telomere", "centromere"]
 
 
-def describe_content(w, tag, s, e, idxs, number=None, **extra):
-    """The functional / no-known-function split for a non-coding stretch."""
-    length = e - s
-    w.open(tag, number=number, start=s, end=e, length=length, **extra)
-    if tag == "intron":
-        w.leaf("splice_sites",
-               note=TN("splice_sites"))
+# ---------------------------------------------------------------------------
+# Splitting a non-coding stretch into what has a job and what does not
+#
+# An intron and an untranscribed region used to be leaves. The file said
+# "18 enhancers, 5 anchors" and stopped there. That is a count, not a place,
+# and a reader who wants to know WHERE inside the intron has nowhere to go.
+#
+# Where the tracks give coordinates the stretch is now split into blocks that
+# tile it exactly once:
+#
+#   a block with a job     named and typed by what it is - enhancer, anchor,
+#                          conserved_unassigned. Where two annotations
+#                          overlap, rule 1 applies: take the union, nothing
+#                          has to win. A block that is exactly one kind is
+#                          called that kind; a block holding more than one
+#                          kind is a control_region, and says what is in it.
+#
+#   a block with none      no_function_region. Far from empty - this is where
+#                          the mobile-element debris lives, which is most of
+#                          the bases - but nothing in it is known to do
+#                          anything. This is the relevance split the design
+#                          asked for, made into blocks instead of counts.
+#
+# Without the tracks there are no coordinates to split on, and the stretch
+# stays a leaf described by counts, exactly as before. Coordinates are never
+# invented.
+#
+# An annotation that runs past the end of the stretch is CLIPPED to it, and
+# says so with clipped="true" and its full extent. The first-base rule is for
+# assigning a child to one container out of several; it cannot be used here,
+# because letting a block overrun would break the tiling of the intron by its
+# own children. The part of an enhancer that lies inside this intron is
+# itself a real stretch of bases, which is what a block is.
+# ---------------------------------------------------------------------------
+FUNCTIONAL_TRACKS = (("enhancer", "enh"), ("anchor", "anc"),
+                     ("conserved_unassigned", "cons"))
 
-    w.open("functional")
-    total_fn = 0
-    for label, idx in (("enhancer", idxs.get("enh")),
-                       ("anchor", idxs.get("anc")),
-                       ("conserved_unassigned", idxs.get("cons"))):
-        note = EN(label)
+BLOCK_ID_PREFIX = {"enhancer": "ENH", "anchor": "ANC",
+                   "conserved_unassigned": "CNS", "control_region": "CTL"}
+
+
+def functional_blocks(s, e, idxs):
+    """[(start, end, members)] - the union of everything with a job in [s,e),
+    split into connected components. members are the annotations the block was
+    made of, clipped to the stretch."""
+    items = []
+    for etype, key in FUNCTIONAL_TRACKS:
+        idx = idxs.get(key)
         if idx is None:
             continue
-        n = idx.count(s, e)
-        b = idx.covered_bases(s, e)
-        total_fn += b
-        w.leaf("element", type=label, count=n, bases=b, note=note if n else None)
-    if not any(k in idxs for k in ("enh", "anc", "cons")):
-        w.leaf("element", type="unavailable",
-               note=TN("no_control_track"))
-    w.close("functional")
+        for h in idx.hits(s, e):
+            bs, be = max(h[0], s), min(h[1], e)
+            if be > bs:
+                items.append({"start": bs, "end": be, "type": etype,
+                              "name": h[2] or None,
+                              "full_start": h[0], "full_end": h[1]})
+    if not items:
+        return []
+    return [(cs, ce, [i for i in items if i["start"] < ce and cs < i["end"]])
+            for cs, ce in merge([(i["start"], i["end"]) for i in items])]
 
+
+def write_no_known_function(w, s, e, idxs, fn_bases=0):
+    """The element list for bases with no known job: what the debris is."""
+    length = e - s
     w.open("no_known_function")
     rep = idxs.get("rep")
     if rep is not None:
@@ -761,13 +808,105 @@ def describe_content(w, tag, s, e, idxs, number=None, **extra):
             w.leaf("element", type="mobile_element_copy", family=fam, bases=b)
         rb = sum(by_fam.values())
         w.leaf("element", type="unassigned_sequence",
-               bases=max(0, length - total_fn - rb))
+               bases=max(0, length - fn_bases - rb))
     else:
         w.leaf("element", type="mobile_element_copy",
                note=TN("no_repeat_track"))
         w.leaf("element", type="unassigned_sequence",
-               bases=max(0, length - total_fn))
+               bases=max(0, length - fn_bases))
     w.close("no_known_function")
+
+
+def write_dead_block(w, s, e, idxs):
+    w.open("no_function_region", start=s, end=e, length=e - s)
+    write_no_known_function(w, s, e, idxs)
+    w.close("no_function_region")
+
+
+def write_live_block(w, s, e, members):
+    """One block that has a job. Named and typed by what it is."""
+    kinds = {m["type"] for m in members}
+    tag = members[0]["type"] if len(kinds) == 1 else "control_region"
+    named = [m["name"] for m in members if m["name"]]
+    clipped = any(m["full_start"] < s or m["full_end"] > e for m in members)
+    attrs = dict(
+        # the id is built from the coordinate, so it is stable and obviously
+        # derived. A name, when the track carries one, is the real identity.
+        id="%s-%d" % (BLOCK_ID_PREFIX.get(tag, "REG"), s),
+        name=named[0] if len(named) == 1 else None,
+        start=s, end=e, length=e - s,
+        elements=len(members) if len(members) > 1 else None,
+        clipped="true" if clipped else None,
+    )
+    if len(members) == 1 and not clipped:
+        w.leaf(tag, **attrs)
+        return
+    w.open(tag, **attrs)
+    w.open("contains")
+    for m in members:
+        w.leaf("element", type=m["type"], name=m["name"],
+               start=m["start"], end=m["end"],
+               full_start=m["full_start"] if m["full_start"] < s else None,
+               full_end=m["full_end"] if m["full_end"] > e else None)
+    w.close("contains")
+    w.close(tag)
+
+
+def write_relevance_split(w, s, e, idxs):
+    """Tile [s,e) with blocks that have a job and blocks that do not.
+    False when there is nothing to split on, and the caller falls back to
+    describing the stretch by counts."""
+    if FLAT_CONTENT:
+        return False
+    blocks = functional_blocks(s, e, idxs)
+    if not blocks:
+        return False
+    cur = s
+    for bs, be, members in blocks:
+        if bs > cur:
+            write_dead_block(w, cur, bs, idxs)
+        write_live_block(w, bs, be, members)
+        cur = be
+    if cur < e:
+        write_dead_block(w, cur, e, idxs)
+    return True
+
+
+def describe_content(w, tag, s, e, idxs, number=None, **extra):
+    """A non-coding stretch: split into blocks where that is possible, and
+    described by counts where it is not."""
+    length = e - s
+    w.open(tag, number=number, start=s, end=e, length=length, **extra)
+    if tag == "intron":
+        w.leaf("splice_sites",
+               note=TN("splice_sites"))
+
+    if not write_relevance_split(w, s, e, idxs):
+        # Nothing to split on. Either the tracks are absent, or they are
+        # present and this stretch has nothing in them.
+        w.open("functional")
+        total_fn = 0
+        rows = []
+        for label, idx in (("enhancer", idxs.get("enh")),
+                           ("anchor", idxs.get("anc")),
+                           ("conserved_unassigned", idxs.get("cons"))):
+            if idx is None:
+                continue
+            n = idx.count(s, e)
+            b = idx.covered_bases(s, e)
+            total_fn += b
+            if n:
+                rows.append((label, n, b))
+        for label, n, b in rows:
+            w.leaf("element", type=label, count=n, bases=b, note=EN(label))
+        if not any(k in idxs for k in ("enh", "anc", "cons")):
+            w.leaf("element", type="unavailable",
+                   note=TN("no_control_track"))
+        elif not rows:
+            # say it once, instead of three rows each reading zero
+            w.leaf("element", type="none_found", note=TN("none_found"))
+        w.close("functional")
+        write_no_known_function(w, s, e, idxs, total_fn)
     w.close(tag)
 
 
@@ -1010,13 +1149,19 @@ def main():
     ap.add_argument("--repeats")
     ap.add_argument("--conserved")
     ap.add_argument("--out", default="chr7_full.xml")
+    ap.add_argument("--flat-content", action="store_true",
+                    help="do not split introns and untranscribed regions into "
+                         "blocks by relevance; describe them by counts, as "
+                         "before. Smaller file, far fewer nodes, and no "
+                         "answer to the question of WHERE inside the intron.")
     ap.add_argument("--inline-type-notes", action="store_true",
                     help="repeat each type-level note on every node instead of "
                          "stating it once in <vocabulary>. Larger file, same "
                          "information.")
     args = ap.parse_args()
-    global INLINE_TYPE_NOTES
+    global INLINE_TYPE_NOTES, FLAT_CONTENT
     INLINE_TYPE_NOTES = args.inline_type_notes
+    FLAT_CONTENT = args.flat_content
 
     sys.stderr.write("reading annotation...\n")
     genes = read_gtf(args.gtf)
@@ -1094,11 +1239,12 @@ def main():
             if arm not in band_tree:
                 continue
             arm_rows = [r for r in band_rows if r[2].startswith(arm)]
+            TELOMERE = 10000
             a_lo, a_hi = min(r[0] for r in arm_rows), max(r[1] for r in arm_rows)
             w.open("arm", id=f"7{arm}", start=a_lo, end=a_hi)
 
             if arm == "p":
-                w.leaf("telomere", start=0, end=10000,
+                w.leaf("telomere", start=0, end=TELOMERE,
                        note=TN("telomere"))
 
             # Band numbering runs from the centromere outward, so on the p arm
@@ -1115,7 +1261,13 @@ def main():
             # from it, so a domain or region that overruns its parent's
             # boundary is written once and the next parent resumes after it.
             # Without this the overrun stretch appears twice.
-            cur = a_lo
+            # The telomere hangs off the arm and skips every level below it,
+            # so the levels below must not write over its bases: they would
+            # then be described twice, once as telomere and once as an
+            # untranscribed region. Start the arm's content after the one at
+            # the near end, and stop it before the one at the far end.
+            cur = a_lo + TELOMERE if arm == "p" else a_lo
+            content_hi = a_hi - TELOMERE if arm == "q" else a_hi
             for region in region_order:
                 bands = band_tree[arm][region]
                 r_lo = min(sb["start"] for b in bands.values() for sb in b)
@@ -1156,7 +1308,10 @@ def main():
 
                         w.open("subband", id=sb["name"], start=sb["start"],
                                end=sb["end"], stain=sb["stain"],
-                               content_start=sb_lo if sb_lo != sb["start"] else None)
+                               content_start=sb_lo if sb_lo != sb["start"] else None,
+                               content_end=(min(sb["end"], content_hi)
+                                            if min(sb["end"], content_hi) != sb["end"]
+                                            else None))
 
                         if not sub_tads and args.tads:
                             w.comment("No fold domain starts in this subband; "
@@ -1246,9 +1401,10 @@ def main():
                             w.close("tad")
 
                         # whatever is left of the subband after the last domain
+                        sb_hi = min(sb["end"], content_hi)
                         tail = [t for t in sub_trs if t["start"] >= cur]
-                        if cur < sb["end"] or tail:
-                            cur = emit_span(w, cur, sb["end"], tail, idxs,
+                        if cur < sb_hi or tail:
+                            cur = emit_span(w, cur, sb_hi, tail, idxs,
                                             exon_lookup)
                         if cur > sb["end"]:
                             w.leaf("boundary_note", content_end=cur,
@@ -1260,7 +1416,8 @@ def main():
                 w.close("region")
 
             if arm == "q":
-                w.leaf("telomere", start=a_hi - 10000, end=a_hi)
+                w.leaf("telomere", start=a_hi - TELOMERE, end=a_hi,
+                       note=TN("telomere"))
             w.close("arm")
 
             if arm == "p":

@@ -63,8 +63,30 @@ chromosome
               transcribed_region | segment
                 exon | intron | start_site
                 exonic_region | non_exonic_region     (only when ambiguous)
+                  [enhancer | anchor | conserved_unassigned]
+                  [control_region]              more than one kind, overlapping
+                  [no_function_region]          the rest
               untranscribed_region
+                  [same relevance split]
 ```
+
+The bracketed level under an intron and an untranscribed region is the
+**relevance split**. Those two used to be leaves: the file said "18
+enhancers, 5 anchors" and stopped, which is a count and not a place, so a
+reader who wants to know *where* inside the intron had nowhere to go. Where
+the tracks give coordinates the stretch is now tiled by blocks — each block
+that has a job named and typed by what it is, each stretch with none a
+`no_function_region`. Overlapping annotations are unioned, per rule 1; a
+block that is exactly one kind is called that kind, and only a block holding
+more than one kind is a `control_region`.
+
+An annotation that runs past the end of the stretch is clipped to it and
+says so. The first-base rule cannot help here: it assigns a child to one
+container out of several, and letting a block overrun would break the tiling
+of the intron by its own children.
+
+Without the tracks there are no coordinates to split on, and the stretch
+stays a leaf described by counts. `--flat-content` forces that everywhere.
 
 Naming rule that runs through the output: **if a block is exactly one thing,
 call it that thing.** A transcribed region holding one segment is a
@@ -130,6 +152,13 @@ graph has no view at all; it is a graph, and the browser draws a tree.
 - The enhancer-to-segment relation is a graph, not an interval containment,
   so no partition of the axis captures it. It is currently only noted in the
   annotations block, and the browser shows that note and nothing more.
+
+- The relevance split multiplies the node count by roughly eight — on the
+  synthetic demo, 3,400 nodes became 27,800, and the XML went from 1.5 MB to
+  8.3 MB. Most of that is `conserved_unassigned`, which is the largest
+  functional category and the one made of the most separate pieces. Real
+  chromosome 7 will be worse. `--flat-content` and the browser's `--subtree`
+  are the two ways out, and neither is a real answer.
 
 - The browser embeds the whole file as JSON in the page. At the scale of the
   synthetic demo (3,400 nodes, 3.6 MB) it loads in about two seconds. Real

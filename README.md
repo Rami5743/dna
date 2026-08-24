@@ -43,6 +43,11 @@ Each adds a layer and each is skipped cleanly if you leave it out.
 | `--conserved` | The "conserved, no job identified" category | phastCons or GERP constrained elements |
 | `--repeats` | Mobile-element fractions per part | UCSC `rmsk.txt.gz`, or the RepeatMasker `.out` |
 
+`--flat-content` leaves introns and untranscribed regions as leaves described
+by counts, instead of splitting them into blocks by relevance. Far fewer
+nodes — on the synthetic demo, 8.3 MB becomes 1.3 MB — and no answer to the
+question of *where* inside the intron.
+
 `--inline-type-notes` repeats each type-level note on every node of its kind,
 as the script did before those notes moved into `<vocabulary>`. Same
 information, about a third larger file.
@@ -120,7 +125,12 @@ pages are committed rather than left to be generated:
 | file | what it is |
 |---|---|
 | `examples/chr7_browser.html` | chromosome 7 from the hand-written sample. Real landmarks, coordinates marked as estimates where they are estimates |
-| `examples/DEMO_synthetic_browser_NOT_real_data.html` | the same interface at full scale, 3,400 nodes. **The coordinates in it are random.** It carries a red strip saying so |
+| `examples/DEMO_synthetic_browser_NOT_real_data.html` | band 7p22 at full depth — down through introns to the blocks inside them, 3,650 nodes. **The coordinates in it are random.** It carries a red strip saying so |
+
+The second is one band rather than the whole chromosome because the whole
+chromosome at that depth is a 32 MB page. `--subtree ID` is what cuts it
+down: it keeps the node with that id and everything under it, with the
+ancestors above it for context.
 
 Regenerate both whenever the generator, the labels or the template change -
 a stale committed page is worse than none. It reads either dialect — the hand-written sample and the

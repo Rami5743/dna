@@ -13,8 +13,31 @@ Exits non-zero on failure.
 import sys
 import xml.etree.ElementTree as ET
 
-LEAF_TAGS = {"exon", "intron", "start_site", "exonic_region",
-             "non_exonic_region", "untranscribed_region"}
+# Which tags are levels - real intervals, nodes in the hierarchy - and which
+# merely describe the interval they sit in. The file declares this in its
+# <vocabulary> block; the list below is the fallback for files written before
+# that block existed.
+#
+# The distinction matters here and not only in the browser: an <element>
+# inside <contains> carries a start and an end, but two of them may overlap,
+# because that is what an annotation does. Only levels are required not to
+# overlap. Reading tags off a coordinate alone would make this check fail on
+# a correct file.
+FALLBACK_LEVELS = {
+    "chromosome", "arm", "region", "band", "subband", "tad", "cluster",
+    "transcribed_region", "untranscribed_region", "segment", "start_site",
+    "exon", "intron", "exonic_region", "non_exonic_region", "telomere",
+    "centromere", "enhancer", "silencer", "anchor", "cpg_island",
+    "conserved_unassigned", "control_region", "no_function_region",
+}
+
+
+def levels_of(root):
+    voc = root.find("vocabulary")
+    if voc is None:
+        return FALLBACK_LEVELS
+    declared = {el.get("tag") for el in voc.findall("level")}
+    return declared or FALLBACK_LEVELS
 
 failures = []
 
@@ -28,7 +51,7 @@ def check(name, ok, detail=""):
 def extent(node):
     """Declared span of a container, allowing for a recorded overrun."""
     lo = int(node.get("content_start") or node.get("start"))
-    hi = int(node.get("end"))
+    hi = int(node.get("content_end") or node.get("end"))
     bn = node.find("boundary_note")
     if bn is not None and bn.get("content_end"):
         hi = int(bn.get("content_end"))
@@ -49,12 +72,14 @@ def tiles(node):
 
 def main(path):
     root = ET.parse(path).getroot()
+    LEVELS = levels_of(path and root)
     print(f"checking {path}\n")
 
     # 1. every container is tiled exactly once by its children.
     #    This is what caught the double-coverage bug, where a fold domain
     #    overran its subband and the next subband rewrote the same bases.
-    for tag in ("subband", "tad", "cluster", "transcribed_region", "segment"):
+    for tag in ("subband", "tad", "cluster", "transcribed_region", "segment",
+                "intron", "untranscribed_region", "non_exonic_region"):
         res = [tiles(n) for n in root.iter(tag)]
         res = [r for r in res if r is not None]
         check(f"{tag} tiled exactly once by children",
@@ -62,9 +87,22 @@ def main(path):
 
     # 2. no two leaf blocks overlap anywhere on an arm.
     for arm in root.iter("arm"):
+        leaves = []
+
+        def walk(n):
+            kids = [c for c in n if c.tag in LEVELS
+                    and c.get("start") is not None]
+            if kids:
+                for c in kids:
+                    walk(c)
+            elif n.get("start") is not None:
+                leaves.append(n)
+
+        for c in arm:
+            if c.tag in LEVELS and c.get("start") is not None:
+                walk(c)
         spans = sorted((int(n.get("start")), int(n.get("end")))
-                       for n in arm.iter()
-                       if n.tag in LEAF_TAGS and n.get("start"))
+                       for n in leaves)
         laps = [(a, b) for a, b in zip(spans, spans[1:]) if b[0] < a[1]]
         check(f"{arm.get('id')}: no overlapping leaf blocks",
               not laps, f"{len(spans)} blocks, {len(laps)} overlaps")
@@ -109,6 +147,34 @@ def main(path):
                 bad.append((seg.get("name"), tag))
     check("exon/intron numbering dense from 1", not bad,
           f"{len(bad)} offenders")
+
+    # 7. the relevance split: a block that has a job is named by what it is,
+    #    and a block with none has nothing functional inside it. This is the
+    #    whole point of the split - if a no_function_region turned out to
+    #    contain an enhancer, the split would be decorative.
+    KINDS = {"enhancer", "silencer", "anchor", "cpg_island",
+             "conserved_unassigned"}
+    bad = [n.get("id") for n in root.iter("no_function_region")
+           if any(c.tag in KINDS or (c.tag == "element" and c.get("type") in KINDS)
+                  for c in n.iter() if c is not n)]
+    check("no_function_region holds nothing with a known job",
+          not bad, f"{len(bad)} offenders")
+
+    # a block of exactly one kind is called that kind; only a block of more
+    # than one is a control_region. This is the naming rule, checked.
+    bad = []
+    for n in root.iter("control_region"):
+        kinds = {c.get("type") for c in n.iter("element")}
+        if len(kinds) < 2:
+            bad.append(n.get("id"))
+    check("control_region only where more than one kind meets",
+          not bad, f"{len(bad)} offenders")
+
+    named = [n for tag in KINDS for n in root.iter(tag)
+             if n.get("start") is not None]
+    check("every block with a job carries an id",
+          all(n.get("id") or n.get("name") for n in named),
+          f"{len(named)} blocks")
 
     print()
     if failures:
