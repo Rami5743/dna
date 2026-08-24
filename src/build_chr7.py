@@ -1141,7 +1141,12 @@ def write_transcribed(w, tr, idxs, exon_lookup):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gtf", required=True)
-    ap.add_argument("--cytoband", required=True)
+    ap.add_argument("--cytoband", default=os.path.join(
+                        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "data", "hg38.cytoband.tsv"),
+                    help="band table. Defaults to the copy in data/, which is "
+                         "GRCh38 at 850-band resolution and has not changed "
+                         "since 2013. Pass a path to override it.")
     ap.add_argument("--tads")
     ap.add_argument("--enhancers")
     ap.add_argument("--anchors")

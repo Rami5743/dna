@@ -14,18 +14,24 @@ conversation to work out; the data is two downloads on your machine.
 ## Run it
 
 ```bash
-# 1. annotation (~50 MB compressed)
+# 1. annotation (~50 MB compressed) - the one download that is still needed
 curl -O https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/latest_release/gencode.v48.annotation.gtf.gz
 
-# 2. band coordinates (~5 KB)
-curl -O https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz
-
-# 3. build
-python3 build_chr7.py \
+# 2. build. The band table is in data/ and does not need downloading.
+python3 src/build_chr7.py \
     --gtf gencode.v48.annotation.gtf.gz \
-    --cytoband cytoBand.txt.gz \
     --out chr7_full.xml
 ```
+
+Only chromosome 7 is read, so the annotation can be cut down first and the
+output is identical:
+
+```bash
+zcat gencode.v48.annotation.gtf.gz | awk -F'\t' '$1=="chr7"' | gzip > chr7.gtf.gz
+```
+
+That turns 50 MB into about 4 MB, which matters if the file has to be moved
+between machines.
 
 Two minutes, no dependencies beyond the standard library. Expect roughly
 20–40 MB out. If the GENCODE version number has moved on, check the
