@@ -160,12 +160,17 @@ graph has no view at all; it is a graph, and the browser draws a tree.
   chromosome 7 will be worse. `--flat-content` and the browser's `--subtree`
   are the two ways out, and neither is a real answer.
 
-- The browser embeds the whole file as JSON in the page. At the scale of the
-  synthetic demo (3,400 nodes, 3.6 MB) it loads in about two seconds. Real
-  chromosome 7 at exonic-region resolution is one to two orders of magnitude
-  bigger, and at some point the page will have to load its data instead of
-  carrying it. Rows are already built lazily, so it is the parse that will
-  bite first, not the render.
+- The browser embeds the whole file as JSON in the page. Measured on the
+  synthetic demo at full depth — 27,844 nodes, a 32 MB page — it is 2.1 s to
+  the first row, 64 MB of heap, 133 ms to search every node, and under 10 ms
+  for any expand or keystroke. Rows are built only when their parent opens,
+  so the cost is the parse and not the render, and it is paid once.
+
+  This is comfortable and it is not headroom. Real chromosome 7 is one to two
+  orders of magnitude larger, and a 300 MB page will not parse. Before that
+  point the page has to load its data instead of carrying it — which on
+  file:// means a bundled loader, not fetch, because the browser blocks
+  cross-origin reads from a local file.
 
 - `notes_he.py` covers every note in the sample file and every note the
   generator writes. Prose from any other source is shown in the language it

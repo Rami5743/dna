@@ -125,12 +125,18 @@ pages are committed rather than left to be generated:
 | file | what it is |
 |---|---|
 | `examples/chr7_browser.html` | chromosome 7 from the hand-written sample. Real landmarks, coordinates marked as estimates where they are estimates |
-| `examples/DEMO_synthetic_browser_NOT_real_data.html` | band 7p22 at full depth — down through introns to the blocks inside them, 3,650 nodes. **The coordinates in it are random.** It carries a red strip saying so |
+| `examples/DEMO_synthetic_browser_NOT_real_data.html` | the whole chromosome at full depth — down through introns to the blocks inside them, 27,844 nodes. **The coordinates in it are random.** It carries a red strip saying so |
 
-The second is one band rather than the whole chromosome because the whole
-chromosome at that depth is a 32 MB page. `--subtree ID` is what cuts it
-down: it keeps the node with that id and everything under it, with the
-ancestors above it for context.
+The second is a 32 MB page, which sounds alarming and measures fine: 2.1 s to
+the first row, 64 MB of heap, 133 ms to search all 27,844 nodes, and every
+expand and keystroke under 10 ms. Rows are built only when their parent is
+opened, so the size lands on the JSON parse and not on the render. It packs
+to 1.3 MB in git.
+
+`--subtree ID` builds a page from one node and everything under it, with the
+ancestors above for context. It is not needed at this scale - band 7p22 comes
+out at 4 MB and loads in 250 ms - but it is the lever to reach for when real
+chromosome 7 turns out to be one or two orders of magnitude larger than this.
 
 Regenerate both whenever the generator, the labels or the template change -
 a stale committed page is worse than none. It reads either dialect — the hand-written sample and the
