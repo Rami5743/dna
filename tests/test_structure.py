@@ -121,12 +121,23 @@ def main(path):
     check("no segment begins with an intron", not bad,
           f"{len(bad)} offenders" + (f": {bad[:3]}" if bad else ""))
 
-    # 4. start sites are the padded length, not a swallowed neighbouring block
-    lens = [int(x.get("length")) for x in root.iter("start_site")]
+    # 4. start sites are the padded length, not a swallowed neighbouring block.
+    #    A start site may serve more than one segment: two segments starting
+    #    close together on opposite strands share a promoter, and rule 1 says
+    #    union rather than choose. Such a block is the union of that many pads,
+    #    so the bound is pad times the number of segments served. On real
+    #    chromosome 7 this happens 157 times, and the earlier form of this
+    #    check - which assumed one pad - failed on all of them.
     pad = int(root.get("promoter_pad") or 1000)
-    check("start sites no longer than the promoter pad",
-          all(l <= pad for l in lens) if lens else True,
-          f"max {max(lens) if lens else 0}, pad {pad}")
+    bad, worst = [], 0
+    for x in root.iter("start_site"):
+        served = len([n for n in (x.get("serves") or "").split(",") if n]) or 1
+        length = int(x.get("length"))
+        worst = max(worst, length)
+        if length > pad * served:
+            bad.append(x.get("serves"))
+    check("start sites no longer than one pad per segment served",
+          not bad, f"max {worst}, pad {pad}, {len(bad)} offenders")
 
     # 5. exons never overlap inside one RNA. The only absolute in the subject.
     bad = []

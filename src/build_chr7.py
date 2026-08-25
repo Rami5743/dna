@@ -494,6 +494,10 @@ TYPE_NOTES = {
         "rather than the reading of a sign.",
     'no_control_track':
         "No enhancer / anchor / conservation track supplied.",
+    'merged_variant_exon':
+        "Not an exon of any single splice variant: two or more variant exons "
+        "with different boundaries were unioned into this block. In one cell "
+        "only one of them exists.",
     'none_found':
         "The tracks were searched and nothing in this stretch passes the "
         "threshold. A statement about what is known, not about what is "
@@ -715,6 +719,7 @@ TYPE_NOTE_OF = {
     "cluster": ("cluster",),
     "start_site": ("start_site", "start_site_outside"),
     "transcribed_region": ("transcribed_region_multi",),
+    "exon": ("merged_variant_exon",),
     "exonic_region": ("exonic_region_union", "control_in_exon_shared"),
     "non_exonic_region": ("non_exonic_shared_intron",),
     "splice_sites": ("splice_sites",),
@@ -932,7 +937,17 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                exonic_fraction=round(ex_bases / max(1, span), 4))
         container = "segment"
     else:
-        w.open("transcribed_region",
+        # Name the region after its members. Without this the row reads
+        # "transcribed region 12" and the gene a reader came looking for -
+        # CFTR, EGFR, BRAF - appears nowhere in the tree, only in a list
+        # inside the panel. On real chromosome 7 that is 79% of all segments.
+        # The lead member is the longest protein-coding one, or just the
+        # longest; the rest are counted.
+        lead = sorted(m, key=lambda g: (g["biotype"] in TRANSLATED_BIOTYPES,
+                                        g["end"] - g["start"]))[-1]
+        label = lead["name"] if len(m) == 1 else "%s +%d" % (lead["name"],
+                                                            len(m) - 1)
+        w.open("transcribed_region", name=label,
                start=tr["start"], end=tr["end"], length=span,
                segments=len(m), overlap_shape=classify_overlap(tr),
                exonic_bases=ex_bases,
@@ -1016,11 +1031,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                     translated=translated,
                     variant_exons=n_raw if n_raw > 1 else None,
                     merged_variants=None if clean else "true",
-                    note=None if clean else
-                         "Not an exon of any single splice variant: two or "
-                         "more variant exons with different boundaries were "
-                         "unioned into this block. In one cell only one of "
-                         "them exists.",
+                    note=None if clean else TN("merged_variant_exon"),
                 )
                 # nothing inside -> leaf
                 if not extra:

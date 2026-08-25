@@ -305,6 +305,8 @@ FACTS = {
     "mostly_untranslated": "רובו אינו מתורגם",
     "partly_translated": "מתורגם בחלקו",
     "exons": "מספר אקסונים",
+    "variant_exons": "אקסוני גרסה שאוחדו",
+    "merged_variants": "איחוד גרסאות",
     "segment_start": "תחילת המקטע עצמו",
     "segment_end": "סוף המקטע עצמו",
     "exonic_bases": "בסיסים אקסוניים",

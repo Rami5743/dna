@@ -507,12 +507,19 @@ const q = document.getElementById('q'), res = document.getElementById('res');
 q.addEventListener('input', () => {
   const s = q.value.trim();
   if(s.length < 1){ res.classList.remove('on'); return; }
+  const low = s.toLowerCase();
   const hits = ALL.filter(n =>
-    (n.nm && n.nm.toLowerCase().includes(s.toLowerCase())) || n.he.includes(s)
+    (n.nm && n.nm.toLowerCase().includes(low)) || n.he.includes(s) ||
+    (n.find && n.find.some(x => x.toLowerCase().includes(low)))
   ).slice(0, 60);
   res.innerHTML = hits.length
-    ? hits.map(n => '<div data-go="' + n._i + '"><span class="t">' + esc(n.he) +
-        '</span>' + esc(n.nm || '') + '</div>').join('')
+    ? hits.map(n => {
+        const inside = (n.find || []).filter(x => x.toLowerCase().includes(low));
+        return '<div data-go="' + n._i + '"><span class="t">' + esc(n.he) +
+          '</span>' + esc(n.nm || '') +
+          (inside.length ? '<span class="t"> ← ' + esc(inside.join(", ")) + '</span>' : '') +
+          '</div>';
+      }).join('')
     : '<div class="t" style="cursor:default">אין התאמות</div>';
   res.classList.add('on');
   res.querySelectorAll('[data-go]').forEach(el => el.addEventListener('click', () => {

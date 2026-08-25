@@ -174,6 +174,9 @@ def fmt_value(key, raw):
     """Render one attribute value in Hebrew."""
     if raw in VALUES:
         return VALUES[raw]
+    # overlap_shape can be several shapes at once, joined with +
+    if "+" in str(raw) and all(p in VALUES for p in str(raw).split("+")):
+        return " + ".join(VALUES[p] for p in str(raw).split("+"))
     if key in ("fraction", "exonic_fraction"):
         try:
             return "{:g}%".format(round(float(raw) * 100, 2))
@@ -279,6 +282,7 @@ def describe(el, ordinal_of_type):
         "what": lvl.get("what", "הקובץ משתמש כאן בסוג צומת שאין לו הסבר בטבלת המונחים."),
         "holds": lvl.get("holds", ""),
         "facts": facts_of(el),
+        "find": [],
         "notes": [],
         "groups": [],
         "kids": [],
@@ -303,6 +307,8 @@ def describe(el, ordinal_of_type):
         if t in GROUPS:
             label, desc = GROUPS[t]
             items = [elem_item(g) for g in ch]
+            if t == "constituent_segments":
+                node["find"] = [g.get("name") for g in ch if g.get("name")]
             for it in items:                      # say what a kind is once
                 if it.get("what") in seen_what:
                     it.pop("what", None)
