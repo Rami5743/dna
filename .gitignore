@@ -3,3 +3,4 @@ __pycache__/
 gencode.v*.annotation.gtf.gz
 phastConsElements*.txt.gz
 rmsk.txt.gz
+GSE63525_*
