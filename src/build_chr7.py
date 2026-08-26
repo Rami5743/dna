@@ -71,6 +71,7 @@ USAGE
 import argparse
 import gzip
 import os
+import re
 import sys
 from collections import defaultdict
 from xml.sax.saxutils import escape, quoteattr
@@ -82,6 +83,70 @@ CHR7_LENGTH = 159345973          # GRCh38
 # start site. Conversation rule: the start site belongs to the unit, the
 # enhancers do not.
 PROMOTER_PAD = 1000
+
+# --------------------------------------------------------------------------
+# WHICH TRANSCRIBED SEQUENCES COUNT
+#
+# The rule: a transcribed sequence enters the hierarchy only if there is
+# evidence that it does something. Two ways to pass.
+#
+#   1. It has a known job. GENCODE records this in the gene's biotype: a
+#      protein-coding gene, an immune-receptor gene, or one of the RNA
+#      classes that are named after what they do.
+#   2. Somebody has characterised it and given it a name. This is the test
+#      that decides the lncRNA, and it is severe: of the 1,654 lncRNA genes
+#      on chromosome 7, 1,391 carry only an Ensembl identifier, 144 are
+#      named after the gene they sit opposite, and 62 are a LINC catalogue
+#      number. A sequence nobody has named is a sequence nobody has
+#      characterised.
+#
+# The second half of the rule we wrote down - "or it is known to do
+# something, because it is held stable across species" - is NOT implemented,
+# and deliberately so. The obvious way to implement it is the conservation
+# track, and that way is measurably wrong here: processed pseudogenes score
+# a median 78.7% conserved exonic bases against 24.2% for protein-coding
+# genes. A processed pseudogene is a fresh copy of a real messenger RNA, so
+# the cross-species alignment matches it and the conservation caller marks
+# it. It inherits its parent's conservation and none of its parent's
+# function. The same track also fails the other way: snRNA and snoRNA score
+# near zero because they are too short to form an element, though their jobs
+# are known. A test that cannot tell a copy from an original is not a test.
+# See tools/transcribed_sets.py for the measurement.
+#
+# Nothing is deleted. Every sequence that fails is written under the subband
+# that holds its first base, as a description, with its name and its kind -
+# so a reader sees that it is there and sees why it is not counted.
+# --------------------------------------------------------------------------
+
+# RNA classes named after the job they do.
+NAMED_RNA_BIOTYPES = {
+    "snoRNA", "miRNA", "scaRNA", "snRNA", "misc_RNA", "sRNA", "scRNA",
+    "rRNA", "Mt_tRNA", "Mt_rRNA", "ribozyme", "vault_RNA",
+}
+
+# Names that are catalogue entries rather than names: an Ensembl identifier,
+# a sequencing-clone address, a LINC serial number, or a name borrowed from
+# the neighbour the sequence sits opposite.
+_CLONE_NAME = re.compile(
+    r"^(A[BCFLP]\d{6}|Z\d{5}|AL\d+|BX\d+|CT\d+|CU\d+|FP\d+|LL\d+"
+    r"|U\d{5})\.\d+$")
+_NEIGHBOUR_NAME = re.compile(r"-(AS|DT|OT|IT)\d*$")
+
+
+def is_named(name):
+    """A name that identifies the thing, not a slot in a catalogue."""
+    return not (name.startswith("ENSG")
+                or _CLONE_NAME.match(name)
+                or name.startswith("LINC")
+                or _NEIGHBOUR_NAME.search(name))
+
+
+def has_function_evidence(biotype, name):
+    """Does this transcribed sequence earn a place in the hierarchy."""
+    if biotype in TRANSLATED_BIOTYPES or biotype in NAMED_RNA_BIOTYPES:
+        return True
+    return biotype not in DROP_BIOTYPES and is_named(name)
+
 
 # Biotypes dropped from the transcribed set. These are the broken copies:
 # they fail "known to have a function" on every test we discussed.
@@ -213,10 +278,16 @@ def parse_attrs(field):
     return d
 
 
-def read_gtf(path):
-    """chr7 genes and their exons, one flattened exon set per gene."""
+def read_gtf(path, evidence_filter=True):
+    """chr7 genes and their exons, one flattened exon set per gene.
+
+    Returns (genes, unevidenced). The second list holds every transcribed
+    sequence that failed the evidence rule, with its name, its kind and the
+    position of its first base - enough to record it under the subband that
+    holds it without giving it a node of its own."""
     genes, exons = {}, defaultdict(list)
     cds = defaultdict(list)
+    unevidenced = []
     with opener(path) as fh:
         for line in fh:
             if line.startswith("#"):
@@ -234,7 +305,14 @@ def read_gtf(path):
             start, end = int(f[3]) - 1, int(f[4])       # GTF is 1-based closed
             if feat == "gene":
                 bt = a.get("gene_type", a.get("gene_biotype", "unknown"))
-                if bt in DROP_BIOTYPES:
+                nm = a.get("gene_name", gid)
+                if evidence_filter and not has_function_evidence(bt, nm):
+                    unevidenced.append({"id": gid, "name": nm, "biotype": bt,
+                                        "start": start, "end": end})
+                    continue
+                if not evidence_filter and bt in DROP_BIOTYPES:
+                    unevidenced.append({"id": gid, "name": nm, "biotype": bt,
+                                        "start": start, "end": end})
                     continue
                 genes[gid] = {
                     "id": gid,
@@ -283,7 +361,8 @@ def read_gtf(path):
             f"  WARNING: {len(bad)} segments whose first or last exon does "
             f"not reach the segment boundary. This cannot happen in real "
             f"annotation. Examples: {', '.join(bad[:5])}\n")
-    return genes
+    unevidenced.sort(key=lambda g: g["start"])
+    return genes, unevidenced
 
 
 def read_cytoband(path):
@@ -485,6 +564,17 @@ INLINE_TYPE_NOTES = False
 FLAT_CONTENT = False
 
 TYPE_NOTES = {
+    'unevidenced_transcription':
+        "Transcribed sequences that sit inside this subband and were not "
+        "given a place in the hierarchy, because there is no evidence that "
+        "they do anything. Two ways to pass the test: a known job, which "
+        "GENCODE records as the gene's kind, or a name somebody gave it "
+        "after characterising it. These failed both. They are listed here "
+        "and not deleted, because 'nobody has shown what this does' is a "
+        "statement about the state of knowledge and not about the sequence, "
+        "and it may be wrong tomorrow. They carry no coordinates on purpose: "
+        "giving them a range would make them look like intervals of the "
+        "tree, and the tree is tiled exactly once by its levels.",
     'splice_sites':
         "A fixed two-base pair at each end, a pyrimidine-rich stretch and "
         "a lone branch-point adenine near the far end. All four marks sit "
@@ -711,6 +801,7 @@ def write_vocabulary(w):
 # Which type-level notes belong to which tag, so a reader can tell a canned
 # explanation apart from something said about one particular object.
 TYPE_NOTE_OF = {
+    "unevidenced_transcription": ("unevidenced_transcription",),
     "telomere": ("telomere",),
     "centromere": ("centromere",),
     "region": ("region",),
@@ -1169,6 +1260,12 @@ def main():
                          "blocks by relevance; describe them by counts, as "
                          "before. Smaller file, far fewer nodes, and no "
                          "answer to the question of WHERE inside the intron.")
+    ap.add_argument("--no-evidence-filter", action="store_true",
+                    help="admit every transcribed sequence except the "
+                         "pseudogenes, as the generator did before the "
+                         "evidence rule was applied. Restores the earlier "
+                         "output: 3,055 sequences covering 72.8% of "
+                         "chromosome 7 instead of 1,420 covering 51.9%.")
     ap.add_argument("--inline-type-notes", action="store_true",
                     help="repeat each type-level note on every node instead of "
                          "stating it once in <vocabulary>. Larger file, same "
@@ -1179,7 +1276,7 @@ def main():
     FLAT_CONTENT = args.flat_content
 
     sys.stderr.write("reading annotation...\n")
-    genes = read_gtf(args.gtf)
+    genes, unevidenced = read_gtf(args.gtf, not args.no_evidence_filter)
     band_tree, band_rows = read_cytoband(args.cytoband)
     sys.stderr.write(f"  {len(genes)} segments, {len(band_rows)} bands\n")
 
@@ -1325,6 +1422,19 @@ def main():
                            content_end=(min(sb["end"], content_hi)
                                         if min(sb["end"], content_hi) != sb["end"]
                                         else None))
+
+                    sub_un = [g for g in unevidenced
+                              if sb["start"] <= g["start"] < sb["end"]]
+                    if sub_un:
+                        w.open("unevidenced_transcription",
+                               count=len(sub_un),
+                               bases=sum(g["end"] - g["start"]
+                                         for g in sub_un),
+                               note=TN("unevidenced_transcription"))
+                        for g in sub_un:
+                            w.leaf("sequence", name=g["name"], id=g["id"],
+                                   biotype=g["biotype"])
+                        w.close("unevidenced_transcription")
 
                     if not sub_tads and args.tads:
                         w.comment("No fold domain starts in this subband; "
