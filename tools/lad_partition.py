@@ -149,6 +149,73 @@ def transcribed_intervals(xml_path):
     return out
 
 
+def exonic_intervals(xml_path):
+    """Union of the exonic stretches, read from the built hierarchy."""
+    import xml.etree.ElementTree as ET
+    ivs = []
+    for _, el in ET.iterparse(xml_path, events=("end",)):
+        if el.tag in ("exon", "exonic_region") and el.get("start"):
+            ivs.append((int(el.get("start")), int(el.get("end"))))
+        el.clear()
+    ivs.sort()
+    out = []
+    for s, e in ivs:
+        if out and s <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def overlap(a, b):
+    """Total bases where interval list a meets interval list b."""
+    import bisect
+    starts = [x for x, _ in b]
+    tot = 0
+    for s, e in a:
+        i = max(0, bisect.bisect_right(starts, s) - 1)
+        while i < len(b) and b[i][0] < e:
+            tot += max(0, min(e, b[i][1]) - max(s, b[i][0]))
+            i += 1
+    return tot
+
+
+def describe(blocks, tx, ex, lo, hi):
+    """What each class is made of.
+
+    Base coverage alone is misleading here, for the same reason it was
+    misleading as a score: a class whose genes are long is blanketed by a
+    handful of them, and a class whose genes are short leaves gaps between
+    many.  So report three things side by side — how many transcribed
+    regions begin per megabase, how much of the class is exonic, and how
+    long its typical gene is."""
+    import bisect
+    import statistics
+    span = hi - lo
+    gene_rate = len(tx) / (span / 1e6)
+    ex_rate = overlap([(lo, hi)], ex) / span
+    print("  {:<10}{:>8}{:>11}{:>11}{:>11}{:>11}{:>13}".format(
+        "class", "Mb", "genes/Mb", "vs chance", "exonic %", "vs chance",
+        "median gene"))
+    for cls in ("always", "sometimes", "never", "other"):
+        sel = [(s, e) for s, e, c in blocks if c == cls]
+        if not sel:
+            continue
+        cov = sum(e - s for s, e in sel)
+        cs = [s for s, e in sel]
+        lens = []
+        for s, e in tx:
+            i = bisect.bisect_right(cs, s) - 1
+            if i >= 0 and sel[i][0] <= s < sel[i][1]:
+                lens.append(e - s)
+        o = overlap(sel, ex)
+        print("  {:<10}{:>8.1f}{:>11.1f}{:>11.2f}{:>10.2f}%{:>11.2f}{:>10.0f} kb"
+              .format(cls, cov / 1e6, len(lens) / (cov / 1e6),
+                      (len(lens) / (cov / 1e6)) / gene_rate,
+                      o / cov * 100, (o / cov) / ex_rate,
+                      statistics.median(lens) / 1e3 if lens else 0))
+
+
 def score(blocks, tx, lo, hi):
     """Fraction of interior boundaries that fall inside a transcribed region,
     and the same fraction for a boundary thrown at random."""
@@ -171,6 +238,8 @@ def main():
     ap.add_argument("--merge-below", type=int, default=0)
     ap.add_argument("--binary", action="store_true")
     ap.add_argument("--xml", default=XML)
+    ap.add_argument("--describe", action="store_true",
+                    help="report what each class is made of")
     args = ap.parse_args()
 
     files = sorted(glob.glob(os.path.join(LAD_DIR, "*_LADs.bed.gz")))
@@ -197,6 +266,11 @@ def main():
     print(f"  inside a transcribed region  {frac*100:.1f}%")
     print(f"  chance                       {chance*100:.1f}%")
     print(f"  ratio                        {ratio:.2f}")
+    if args.describe:
+        print()
+        describe(blocks, tx, exonic_intervals(args.xml), lo, hi)
+        print()
+
     sizes = sorted(e - s for s, e, c in blocks)
     if sizes:
         print(f"  block size  median {sizes[len(sizes)//2]/1e3:.0f} kb  "
