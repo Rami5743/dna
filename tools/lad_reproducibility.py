@@ -83,9 +83,13 @@ def by_class(blocks):
 
 
 def curve(per, trials, seed):
+    """Draw k of the cell types at random and report, for each of the three
+    classes, not only the average share of the chromosome but the spread
+    across draws.  The average alone hides the thing worth knowing: whether
+    the answer depends on which cell types you happen to pick."""
     random.seed(seed)
-    print("  {:>3} {:>10} {:>12} {:>10} {:>9}".format(
-        "k", "always", "sometimes", "never", "blocks"))
+    stats = {c: {} for c in CLASSES}
+    blocks_at = {}
     for k in range(1, len(per) + 1):
         combos = list(itertools.combinations(range(len(per)), k))
         if len(combos) > trials:
@@ -99,9 +103,23 @@ def curve(per, trials, seed):
             for c in CLASSES:
                 acc[c].append(sum(e - s for s, e in groups[c]) / span * 100)
             nb.append(len(blocks))
-        print("  {:>3} {:>9.1f}% {:>11.1f}% {:>9.1f}% {:>9.0f}".format(
-            k, *[sum(acc[c]) / len(acc[c]) for c in CLASSES],
-            sum(nb) / len(nb)))
+        for c in CLASSES:
+            stats[c][k] = (sum(acc[c]) / len(acc[c]), min(acc[c]), max(acc[c]),
+                           len(acc[c]))
+        blocks_at[k] = (sum(nb) / len(nb), min(nb), max(nb))
+    for c in CLASSES:
+        print("\n  {} — share of the chromosome".format(c))
+        print("  {:>3} {:>9} {:>9} {:>9} {:>9} {:>8}".format(
+            "k", "mean", "min", "max", "spread", "draws"))
+        for k in sorted(stats[c]):
+            m, lo_, hi_, n = stats[c][k]
+            print("  {:>3} {:>8.1f}% {:>8.1f}% {:>8.1f}% {:>8.1f} {:>8}".format(
+                k, m, lo_, hi_, hi_ - lo_, n))
+    print("\n  blocks in the partition")
+    print("  {:>3} {:>9} {:>9} {:>9}".format("k", "mean", "min", "max"))
+    for k in sorted(blocks_at):
+        m, lo_, hi_ = blocks_at[k]
+        print("  {:>3} {:>9.0f} {:>9} {:>9}".format(k, m, lo_, hi_))
 
 
 def split_half(per, trials, seed, mask=()):
