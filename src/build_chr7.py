@@ -477,6 +477,32 @@ def complete_single_exon(genes):
     return genes
 
 
+def read_housekeeping(path):
+    """Gene names transcribed in every tissue that has been looked at.
+
+    The list is the HRT Atlas human housekeeping set, built by mining 11,281
+    RNA-seq samples from 52 non-diseased tissues and cell types. It names
+    genes, not positions, so it is joined to the annotation by name. It is
+    also, by construction, a list of protein-coding genes only: every row
+    carries a RefSeq NM_ identifier and most carry a CCDS one, and neither
+    exists for a non-coding gene. So it says nothing about tRNA or the
+    structural RNAs, though those are transcribed everywhere too."""
+    names = set()
+    with opener(path) as fh:
+        head = fh.readline()
+        sep = ";" if head.count(";") > head.count(",") else ","
+        cols = [c.strip() for c in head.rstrip("\n").split(sep)]
+        try:
+            col = cols.index("Gene.name")
+        except ValueError:
+            col = 1
+        for line in fh:
+            f = line.rstrip("\n").split(sep)
+            if len(f) > col and f[col].strip():
+                names.add(f[col].strip())
+    return names
+
+
 def read_cytoband(path):
     """chr7 bands -> region / band / subband tree, from names like p22.3."""
     rows = []
@@ -809,6 +835,13 @@ INLINE_TYPE_NOTES = False
 FLAT_CONTENT = False
 
 TYPE_NOTES = {
+    'no_housekeeping_area':
+        "A stretch of the arm in which no gene is transcribed by every cell "
+        "type that has been looked at. Its name is the band address it "
+        "crosses, at the 850-band resolution - the address the subband level "
+        "used to carry before it was dropped, kept here so that a position "
+        "in this file can still be matched to a position in the literature. "
+        "An area that spans several subbands is written as a range.",
     'intron_hosting':
         "This intron has one or more transcribed sequences living inside it, "
         "and they are drawn underneath it. The union rule would otherwise "
@@ -1077,6 +1110,7 @@ def write_vocabulary(w):
 # explanation apart from something said about one particular object.
 TYPE_NOTE_OF = {
     "unevidenced_transcription": ("unevidenced_transcription",),
+    "no_housekeeping_area": ("no_housekeeping_area",),
     "intron": ("intron_hosting",),
     "transcribed_enhancer": ("transcribed_enhancer",),
     "tRNA": ("tRNA",),
@@ -1097,7 +1131,7 @@ TYPE_NOTE_OF = {
                 "control_in_exon", "none_found"),
 }
 
-LEVEL_ORDER = ["chromosome", "arm", "region", "subband", "tad",
+LEVEL_ORDER = ["chromosome", "arm", "no_housekeeping_area", "tad",
                "cluster", "transcribed_region", "untranscribed_region",
                "segment", "start_site", "exon", "transcribed_enhancer",
                "tRNA", "intron", "exonic_region",
@@ -1340,6 +1374,7 @@ def write_transcribed(w, tr, idxs, exon_lookup):
         g = m[0]
         w.open("segment",
                name=g["name"], id=g["id"], biotype=g["biotype"],
+               housekeeping="true" if tr.get("housekeeping") else None,
                strand=g["strand"], start=tr["start"], end=tr["end"],
                length=span, exons=g["n_exons"],
                segment_start=g["start"], segment_end=g["end"],
@@ -1360,6 +1395,8 @@ def write_transcribed(w, tr, idxs, exon_lookup):
         label = lead["name"] if len(m) == 1 else "%s +%d" % (lead["name"],
                                                             len(m) - 1)
         w.open("transcribed_region", name=label,
+               housekeeping=",".join(tr["housekeeping"])
+               if tr.get("housekeeping") else None,
                start=tr["start"], end=tr["end"], length=span,
                segments=len(m), overlap_shape=classify_overlap(tr),
                exonic_bases=ex_bases,
@@ -1625,6 +1662,11 @@ def main():
                          "transcription rather than by chemical marks. They "
                          "enter the transcribed set for the same reason a "
                          "gene does: something copies them.")
+    ap.add_argument("--housekeeping", metavar="CSV",
+                    help="names of the genes transcribed in every tissue. "
+                         "The level under the arm is built around them: "
+                         "without this the whole arm is one stretch holding "
+                         "no housekeeping gene.")
     ap.add_argument("--no-evidence-filter", action="store_true",
                     help="admit every transcribed sequence except the "
                          "pseudogenes, as the generator did before the "
@@ -1679,6 +1721,19 @@ def main():
     trs = build_transcribed_regions(genes)
     sys.stderr.write(f"  {len(trs)} transcribed regions\n")
 
+    housekeeping = read_housekeeping(args.housekeeping) \
+        if args.housekeeping else set()
+    if housekeeping:
+        for t in trs:
+            hk = [g["name"] for g in t["members"] if g["name"] in housekeeping]
+            if hk:
+                t["housekeeping"] = hk
+        n = sum(1 for t in trs if t.get("housekeeping"))
+        sys.stderr.write(f"  {n} of them hold a housekeeping gene\n")
+    else:
+        sys.stderr.write("  no housekeeping list given; the arm will hold "
+                         "one stretch with none\n")
+
     tads = [{"start": s, "end": e, "name": n} for s, e, n in read_bed(args.tads)] \
         if args.tads else []
 
@@ -1691,13 +1746,21 @@ def main():
         Every coordinate here comes from those files. Nothing is estimated.
 
         HIERARCHY
-          chromosome > arm > region > subband > [tad] > [cluster]
-            > transcribed_region > exonic_region | non_exonic_region
+          chromosome > arm > transcribed_region holding a housekeeping gene
+                           | no_housekeeping_area > [cluster]
+            > transcribed_region > exon | intron | exonic_region
+                                 | non_exonic_region
             > untranscribed_region
 
-        Bracketed levels appear only where the corresponding input was
-        supplied and where the entity exists. A cluster is a partial level:
-        where there is none, transcribed regions attach to the parent.
+        The arm's children alternate between a transcribed area holding a
+        gene that every cell type copies, and an area holding none of them.
+        The second kind carries in its name the band address it crosses, at
+        the 850-band resolution: the region and subband levels are gone, but
+        the address they carried is not.
+
+        A cluster is a partial level: where there is none, transcribed
+        regions attach to the parent. An intron that has genes living inside
+        it is drawn as a node with those genes under it.
 
         THREE RULES
           1. Overlapping entities are unioned and split into connected
@@ -1734,16 +1797,6 @@ def main():
                 w.leaf("telomere", start=0, end=TELOMERE,
                        note=TN("telomere"))
 
-            # Band numbering runs from the centromere outward, so on the p arm
-            # the numbers run OPPOSITE to the coordinates: 7p11 is next to the
-            # centromere at ~58 Mb and 7p22 sits at base 0. Walk in coordinate
-            # order, not numeric order.
-            region_order = sorted(
-                band_tree[arm],
-                key=lambda rg: min(sb["start"]
-                                   for b in band_tree[arm][rg].values()
-                                   for sb in b),
-            )
             # One cursor for the whole arm. Every level below writes forward
             # from it, so a domain or region that overruns its parent's
             # boundary is written once and the next parent resumes after it.
@@ -1755,122 +1808,63 @@ def main():
             # the near end, and stop it before the one at the far end.
             cur = a_lo + TELOMERE if arm == "p" else a_lo
             content_hi = a_hi - TELOMERE if arm == "q" else a_hi
-            for region in region_order:
-                bands = band_tree[arm][region]
-                r_lo = min(sb["start"] for b in bands.values() for sb in b)
-                r_hi = max(sb["end"] for b in bands.values() for sb in b)
-                w.open("region", id=f"7{arm}{region}", start=r_lo, end=r_hi,
-                       numbering="from centromere outward",
-                       note=TN("region"))
 
-                # The band level is gone. It was a name, not a level: seven of
-                # chromosome 7's eighteen bands hold exactly one subband, so
-                # the pair was one interval written twice, and the band we
-                # derived by truncating the subband name was not the band of
-                # the standard anyway. The name is kept as an attribute of the
-                # subband, so nothing is lost - only a row.
-                for band, sb in sorted(
-                        ((b, sb) for b in bands for sb in bands[b]),
-                        key=lambda t: t[1]["start"]):
-                    sb_lo = max(sb["start"], cur)
-                    sub_trs = [t for t in trs
-                               if sb["start"] <= t["start"] < sb["end"]
-                               and t["start"] >= cur]
-                    sub_tads = sorted(
-                        (t for t in tads
-                         if sb["start"] <= t["start"] < sb["end"]
-                         and t["end"] > cur),
-                        key=lambda t: t["start"])
+            # The region and the subband are no longer levels. What sits
+            # under the arm is an alternation: an area built around a
+            # sequence that every cell transcribes, and an area holding
+            # none of them. The first is where a reader is looking for
+            # something; the second is the ground between. The subband was
+            # the standard address, so an area that holds no housekeeping
+            # gene carries the subbands it crosses in its name - the same
+            # move that kept the band when the band level was dropped.
+            arm_trs = [t for t in trs if a_lo <= t["start"] < a_hi]
+            marks = [t for t in arm_trs if t.get("housekeeping")]
 
-                    if sb_lo >= sb["end"] and not sub_trs and not sub_tads:
-                        # entirely swallowed by content that overran from
-                        # the previous subband
-                        w.leaf("subband", id=sb["name"], start=sb["start"],
-                               end=sb["end"], stain=sb["stain"],
-                               written="false",
-                               note=TN("subband_empty"))
-                        continue
+            def address(lo, hi):
+                names = [r[2] for r in arm_rows if r[0] < hi and r[1] > lo]
+                if not names:
+                    return None
+                return ("7" + names[0] if len(names) == 1
+                        else "7%s\u20137%s" % (names[0], names[-1]))
 
-                    w.open("subband", id=sb["name"], band=f"7{arm}{band}",
-                           start=sb["start"], end=sb["end"], stain=sb["stain"],
-                           content_start=sb_lo if sb_lo != sb["start"] else None,
-                           content_end=(min(sb["end"], content_hi)
-                                        if min(sb["end"], content_hi) != sb["end"]
-                                        else None))
+            def open_ground(lo, hi):
+                w.open("no_housekeeping_area", name="(%s)" % address(lo, hi),
+                       start=lo, end=hi, length=hi - lo,
+                       subbands=address(lo, hi),
+                       note=TN("no_housekeeping_area"))
+                inside = [g for g in unevidenced if lo <= g["start"] < hi]
+                if inside:
+                    w.open("unevidenced_transcription", count=len(inside),
+                           bases=sum(g["end"] - g["start"] for g in inside),
+                           note=TN("unevidenced_transcription"))
+                    for g in inside:
+                        w.leaf("sequence", name=g["name"], id=g["id"],
+                               biotype=g["biotype"])
+                    w.close("unevidenced_transcription")
 
-                    sub_un = [g for g in unevidenced
-                              if sb["start"] <= g["start"] < sb["end"]]
-                    if sub_un:
-                        w.open("unevidenced_transcription",
-                               count=len(sub_un),
-                               bases=sum(g["end"] - g["start"]
-                                         for g in sub_un),
-                               note=TN("unevidenced_transcription"))
-                        for g in sub_un:
-                            w.leaf("sequence", name=g["name"], id=g["id"],
-                                   biotype=g["biotype"])
-                        w.close("unevidenced_transcription")
-
-                    if not sub_tads and args.tads:
-                        w.comment("No fold domain starts in this subband; "
-                                  "transcribed and untranscribed regions "
-                                  "attach directly.")
-                    elif not sub_tads:
-                        w.comment("No TAD track supplied, so the fold "
-                                  "level is absent and regions attach "
-                                  "directly to the subband.")
-
-                    # walk forward from the shared cursor
-                    cur = max(cur, sb["start"])
-                    for td in sub_tads:
-                        tlo, thi = max(td["start"], cur), td["end"]
-                        if thi <= tlo:
-                            continue
-                        # anything starting before this domain
-                        gap = [t for t in sub_trs if cur <= t["start"] < tlo]
-                        if tlo > cur:
-                            cur = emit_span(w, cur, tlo, gap, idxs,
-                                            exon_lookup)
-                            tlo = max(tlo, cur)
-                        inside = [t for t in sub_trs
-                                  if tlo <= t["start"] < td["end"]]
-                        # a region assigned here by its first base may run
-                        # past the boundary. Report the extent actually
-                        # written, not the boundary from the input file.
-                        reach = max((t["end"] for t in inside),
-                                    default=thi)
-                        over = max(0, reach - thi)
-                        thi = max(thi, reach)
-
-                        w.open("tad", start=tlo, end=thi,
-                               declared_end=td["end"] if over else None,
-                               overrun_bases=over or None,
-                               note=join_notes(
-                                   TN("tad"),
-                                   "A transcribed region assigned here by "
-                                   "its first base runs past the boundary, "
-                                   "so the domain as written extends "
-                                   "further than the input declared. That "
-                                   "is the first-base rule showing "
-                                   "through; it happens to a few percent "
-                                   "of regions." if over else None))
-                        cur = emit_with_clusters(w, cur, tlo, thi, inside,
-                                                 idxs, exon_lookup)
-                        w.close("tad")
-
-                    # whatever is left of the subband after the last domain
-                    sb_hi = min(sb["end"], content_hi)
-                    tail = [t for t in sub_trs if t["start"] >= cur]
-                    if cur < sb_hi or tail:
-                        cur = emit_with_clusters(w, cur, cur, sb_hi, tail,
-                                                 idxs, exon_lookup)
-                    if cur > sb["end"]:
-                        w.leaf("boundary_note", content_end=cur,
-                               overrun_bases=cur - sb["end"],
-                               note=TN("boundary_note"))
-
-                    w.close("subband")
-                w.close("region")
+            for t in sorted(marks, key=lambda x: x["start"]):
+                hi = min(t["end"], content_hi)
+                if hi <= cur:
+                    continue
+                lo = max(t["start"], cur)
+                if lo > cur:
+                    open_ground(cur, lo)
+                    cur = emit_with_clusters(
+                        w, cur, cur, lo,
+                        [x for x in arm_trs if cur <= x["start"] < lo],
+                        idxs, exon_lookup)
+                    w.close("no_housekeeping_area")
+                # A housekeeping area is exactly one transcribed area, so it
+                # is written as that area and not as a wrapper holding a copy
+                # of itself. The housekeeping members are named on it.
+                cur = emit_span(w, cur, hi, [t], idxs, exon_lookup)
+            if cur < content_hi:
+                open_ground(cur, content_hi)
+                cur = emit_with_clusters(
+                    w, cur, cur, content_hi,
+                    [x for x in arm_trs if x["start"] >= cur],
+                    idxs, exon_lookup)
+                w.close("no_housekeeping_area")
 
             if arm == "q":
                 w.leaf("telomere", start=a_hi - TELOMERE, end=a_hi,

@@ -78,7 +78,8 @@ def main(path):
     # 1. every container is tiled exactly once by its children.
     #    This is what caught the double-coverage bug, where a fold domain
     #    overran its subband and the next subband rewrote the same bases.
-    for tag in ("region", "subband", "tad", "cluster", "transcribed_region",
+    for tag in ("region", "subband", "no_housekeeping_area", "arm",
+                "tad", "cluster", "transcribed_region",
                 "segment", "intron", "untranscribed_region",
                 "non_exonic_region"):
         res = [tiles(n) for n in root.iter(tag)]
