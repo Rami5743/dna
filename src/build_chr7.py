@@ -572,6 +572,48 @@ def build_transcribed_regions(genes):
     return regions
 
 
+def sub_region(members, lo, hi):
+    """A region-shaped dict over a subset of the members, clipped to a span."""
+    exonic = merge([x for g in members for x in g["exons"]])
+    exonic = [(max(a, lo), min(b, hi)) for a, b in exonic
+              if a < hi and b > lo]
+    return {"start": lo, "end": hi, "members": members,
+            "exonic": exonic, "non_exonic": complement(exonic, lo, hi)}
+
+
+def hosted_in_introns(members):
+    """Members that sit entirely inside another member's intron.
+
+    A gene lying inside another gene's intron is the one overlap the union
+    rule handles badly. The union merges the two, and the host's intron then
+    comes out as several unnamed pieces around the guest's exons - a fragment
+    of an intron, which is not an intron. But it is one intron, it has a
+    number, and the guest sits inside it. So the intron is drawn as a node
+    and the guest is drawn underneath it, between two stretches with no known
+    function. That is what the reader is actually looking at.
+
+    Returns {(host, intron_start, intron_end, number): [guests]}.
+    """
+    out = {}
+    for host in members:
+        for (a, b), num in host["introns"].items():
+            guests = [g for g in members
+                      if g is not host and a <= g["span"][0]
+                      and g["span"][1] <= b]
+            if guests:
+                out[(host["id"], a, b, num)] = sorted(
+                    guests, key=lambda g: g["span"])
+    # A guest that two hosts both claim goes to the innermost intron, so that
+    # the nesting stays a tree.
+    seen = {}
+    for key in sorted(out, key=lambda k: k[2] - k[1]):
+        for g in out[key]:
+            seen.setdefault(g["id"], key)
+    return {k: [g for g in v if seen[g["id"]] == k]
+            for k, v in out.items()
+            if any(seen[g["id"]] == k for g in v)}
+
+
 def classify_overlap(region):
     """Which of the overlap shapes from the conversation this region is."""
     m = region["members"]
@@ -767,6 +809,13 @@ INLINE_TYPE_NOTES = False
 FLAT_CONTENT = False
 
 TYPE_NOTES = {
+    'intron_hosting':
+        "This intron has one or more transcribed sequences living inside it, "
+        "and they are drawn underneath it. The union rule would otherwise "
+        "merge host and guest and leave the host's intron as several unnamed "
+        "pieces around the guest's exons - and a piece of an intron is not "
+        "an intron. It is one intron, it has a number, and what sits in it "
+        "sits in it, so it is drawn as what it is.",
     'transcribed_enhancer':
         "A stretch that raises the rate at which some segment is copied, and "
         "that is itself copied while it does so. It is here because two-way "
@@ -1028,6 +1077,7 @@ def write_vocabulary(w):
 # explanation apart from something said about one particular object.
 TYPE_NOTE_OF = {
     "unevidenced_transcription": ("unevidenced_transcription",),
+    "intron": ("intron_hosting",),
     "transcribed_enhancer": ("transcribed_enhancer",),
     "tRNA": ("tRNA",),
     "telomere": ("telomere",),
@@ -1234,6 +1284,48 @@ def describe_content(w, tag, s, e, idxs, number=None, **extra):
     w.close(tag)
 
 
+def emit_hosting_intron(w, a, b, host, number, guests, idxs, exon_lookup):
+    """One intron of one gene, with the genes that live inside it.
+
+    The children tile the intron: a stretch with no known function, the
+    guest, a stretch with no known function, and so on. Where the functional
+    tracks are present those flanking stretches are split by relevance like
+    any other; where they are not they are described by counts.
+    """
+    w.open("intron", number=number, start=a, end=b, length=b - a,
+           segment=host["name"], hosts=len(guests),
+           note=TN("intron_hosting"))
+    w.leaf("splice_sites", note=TN("splice_sites"))
+    # Guests can overlap each other, so apply rule 1 among them too: the
+    # connected components of their spans are what gets drawn, each with its
+    # own members.
+    spans = merge([(max(a, g["span"][0]), min(b, g["span"][1]))
+                   for g in guests])
+    cur = a
+    for lo, hi in spans:
+        if lo > cur:
+            write_flank(w, cur, lo, idxs)
+        here = [g for g in guests
+                if g["span"][0] < hi and lo < g["span"][1]]
+        write_transcribed(w, sub_region(here, lo, hi), idxs, exon_lookup)
+        cur = hi
+    if cur < b:
+        write_flank(w, cur, b, idxs)
+    w.close("intron")
+
+
+def write_flank(w, s, e, idxs):
+    """A stretch of an intron on either side of what lives inside it.
+
+    It has to be a node and not a description, because it is one of the
+    children that tile the intron. Without the functional tracks it is one
+    block with no known function; with them it is split by relevance like
+    any other stretch."""
+    if write_relevance_split(w, s, e, idxs):
+        return
+    write_dead_block(w, s, e, idxs)
+
+
 def write_transcribed(w, tr, idxs, exon_lookup):
     m = tr["members"]
     ex_bases = sum(b - a for a, b in tr["exonic"])
@@ -1282,6 +1374,20 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                    intron_hosted="true" if g["biotype"] in INTRON_HOSTED else None)
         w.close("constituent_segments")
         container = "transcribed_region"
+
+    # A member that sits entirely inside another member's intron is lifted
+    # out of the union and drawn under that intron instead. See
+    # hosted_in_introns.
+    nests = {} if single else hosted_in_introns(m)
+    if nests:
+        guests = {g["id"] for v in nests.values() for g in v}
+        outer = [g for g in m if g["id"] not in guests]
+        if outer:
+            tr = sub_region(outer, tr["start"], tr["end"])
+            nests = {(a, b): (hid, num, v)
+                     for (hid, a, b, num), v in nests.items()}
+        else:
+            nests = {}
 
     parts = ([("E", a, b) for a, b in tr["exonic"]] +
              [("N", a, b) for a, b in tr["non_exonic"]])
@@ -1444,6 +1550,12 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                        note=TN("start_site_outside"))
 
             def emit_body(a, b):
+                if (a, b) in nests:
+                    hid, num, v = nests[(a, b)]
+                    host = next(gg for gg in m if gg["id"] == hid)
+                    emit_hosting_intron(w, a, b, host, num, v, idxs,
+                                        exon_lookup)
+                    return
                 owners = [gg for gg in m if (a, b) in gg["introns"]]
                 inside = [gg for gg in m if gg["start"] <= a and b <= gg["end"]]
                 if len(owners) == 1:
@@ -1517,8 +1629,8 @@ def main():
                     help="admit every transcribed sequence except the "
                          "pseudogenes, as the generator did before the "
                          "evidence rule was applied. Restores the earlier "
-                         "output: 3,055 sequences covering 72.8% of "
-                         "chromosome 7 instead of 1,420 covering 51.9%.")
+                         "output: 3,055 sequences covering 72.8%% of "
+                         "chromosome 7 instead of 1,420 covering 51.9%%.")
     ap.add_argument("--inline-type-notes", action="store_true",
                     help="repeat each type-level note on every node instead of "
                          "stating it once in <vocabulary>. Larger file, same "
