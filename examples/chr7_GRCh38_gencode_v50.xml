@@ -241,7 +241,7 @@
       <what>מה שנשאר ברנ"א המוגמר אחרי החיתוך.</what>
     </element_type>
   </vocabulary>
-  <arm id="7p" start="0" end="60100000">
+  <arm id="7p" start="0" end="58100000">
     <telomere start="0" end="10000"/>
     <region id="7p2" start="0" end="20900000" numbering="from centromere outward">
       <subband id="7p22.3" band="7p22" start="0" end="2800000" stain="gneg" content_start="10000">
@@ -25073,7 +25073,7 @@
         </untranscribed_region>
       </subband>
     </region>
-    <region id="7p1" start="20900000" end="60100000" numbering="from centromere outward">
+    <region id="7p1" start="20900000" end="58100000" numbering="from centromere outward">
       <subband id="7p15.3" band="7p15" start="20900000" end="25500000" stain="gneg">
         <unevidenced_transcription count="72" bases="1445786">
           <sequence name="ENSG00000285592" id="ENSG00000285592.2" biotype="lncRNA"/>
@@ -64563,35 +64563,11 @@
           </no_known_function>
         </untranscribed_region>
       </subband>
-      <subband id="7p11.1" band="7p11" start="58100000" end="60100000" stain="acen">
-        <!-- No TAD track supplied, so the fold level is absent and regions attach directly to the subband. -->
-        <untranscribed_region start="58100000" end="60100000" length="2000000">
-          <functional>
-            <element type="unavailable"/>
-          </functional>
-          <no_known_function>
-            <element type="mobile_element_copy"/>
-            <element type="unassigned_sequence" bases="2000000"/>
-          </no_known_function>
-        </untranscribed_region>
-      </subband>
     </region>
   </arm>
   <centromere id="D7Z1" start="58100000" end="62100000"/>
-  <arm id="7q" start="60100000" end="159345973">
-    <region id="7q1" start="60100000" end="77900000" numbering="from centromere outward">
-      <subband id="7q11.1" band="7q11" start="60100000" end="62100000" stain="acen">
-        <!-- No TAD track supplied, so the fold level is absent and regions attach directly to the subband. -->
-        <untranscribed_region start="60100000" end="62100000" length="2000000">
-          <functional>
-            <element type="unavailable"/>
-          </functional>
-          <no_known_function>
-            <element type="mobile_element_copy"/>
-            <element type="unassigned_sequence" bases="2000000"/>
-          </no_known_function>
-        </untranscribed_region>
-      </subband>
+  <arm id="7q" start="62100000" end="159345973">
+    <region id="7q1" start="62100000" end="77900000" numbering="from centromere outward">
       <subband id="7q11.21" band="7q11" start="62100000" end="67500000" stain="gneg">
         <unevidenced_transcription count="206" bases="2858247">
           <sequence name="ENSG00000233918" id="ENSG00000233918.1" biotype="processed_pseudogene"/>

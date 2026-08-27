@@ -489,6 +489,14 @@ def read_cytoband(path):
     rows.sort()
     tree = {}   # arm -> region -> band -> [subbands]
     for s, e, name, stain in rows:
+        # The centromere is not part of either arm. The standard gives it two
+        # names, 7p11.1 and 7q11.1, one on each side of the midpoint, but it
+        # is one object and the midpoint is a convention. It is written once,
+        # as its own node between the two arms, so leaving these rows in the
+        # subband tree would put half of it inside each arm and count its
+        # four megabases twice.
+        if stain == "acen":
+            continue
         arm = name[0]
         rest = name[1:]
         major, _, minor = rest.partition(".")
@@ -1604,7 +1612,8 @@ def main():
         for arm in ("p", "q"):
             if arm not in band_tree:
                 continue
-            arm_rows = [r for r in band_rows if r[2].startswith(arm)]
+            arm_rows = [r for r in band_rows
+                        if r[2].startswith(arm) and r[3] != "acen"]
             TELOMERE = 10000
             a_lo, a_hi = min(r[0] for r in arm_rows), max(r[1] for r in arm_rows)
             w.open("arm", id=f"7{arm}", start=a_lo, end=a_hi)

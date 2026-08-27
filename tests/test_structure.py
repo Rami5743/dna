@@ -86,6 +86,20 @@ def main(path):
         check(f"{tag} tiled exactly once by children",
               all(res), f"{sum(res)}/{len(res)}")
 
+    # 1b. the same, at the very top. The chromosome carries no start of its
+    #     own, so tiles() cannot be used on it, and for a long time nothing
+    #     checked it - which is how the centromere came to be written twice,
+    #     once as its own node between the arms and once as a subband inside
+    #     each of them, with its four megabases counted in both.
+    spans = sorted((int(c.get("start")), int(c.get("end")))
+                   for c in root if c.get("start"))
+    length = int(root.get("length") or 0)
+    ok = (bool(spans) and spans[0][0] == 0
+          and (not length or spans[-1][1] == length)
+          and all(a[1] == b[0] for a, b in zip(spans, spans[1:])))
+    check("chromosome tiled exactly once by arms and centromere", ok,
+          " ".join(f"{a:,}-{b:,}" for a, b in spans))
+
     # 2. no two leaf blocks overlap anywhere on an arm.
     for arm in root.iter("arm"):
         leaves = []
