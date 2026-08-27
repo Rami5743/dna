@@ -133,19 +133,44 @@ _CLONE_NAME = re.compile(
 _NEIGHBOUR_NAME = re.compile(r"-(AS|DT|OT|IT)\d*$")
 
 
+# A name that is the label of a whole class rather than of one gene. These
+# come from the RNA family databases: every Y RNA copy in the annotation is
+# called "Y_RNA", every U3 copy "U3". A name shared by fifty entries names
+# none of them.
+_CLASS_LABEL = {"Y_RNA", "U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8",
+                "Vault", "Metazoa_SRP", "7SK", "uc_338"}
+
+# The nomenclature suffix for a broken copy: RNU1-14P, GTF2IP1, RNY4P25.
+_COPY_SUFFIX = re.compile(r"P\d*$")
+
+
 def is_named(name):
-    """A name that identifies the thing, not a slot in a catalogue."""
+    """A name that identifies the thing, not a slot in a catalogue and not
+    the mark of a copy."""
     return not (name.startswith("ENSG")
                 or _CLONE_NAME.match(name)
                 or name.startswith("LINC")
-                or _NEIGHBOUR_NAME.search(name))
+                or _NEIGHBOUR_NAME.search(name)
+                or _COPY_SUFFIX.search(name)
+                or name in _CLASS_LABEL)
 
 
 def has_function_evidence(biotype, name):
-    """Does this transcribed sequence earn a place in the hierarchy."""
-    if biotype in TRANSLATED_BIOTYPES or biotype in NAMED_RNA_BIOTYPES:
+    """Does this transcribed sequence earn a place in the hierarchy.
+
+    One rule for every transcribed sequence, whichever machine copies it.
+    A gene that is translated into protein needs no name: being translated
+    is the evidence. Everything else must carry a name somebody gave it
+    after characterising it - and that includes the RNA classes whose
+    category already states a job, because the category describes what the
+    sequence looks like and not whether this copy of it works. All eighty-four
+    snRNA entries on chromosome 7 are marked copies of genes that live on
+    other chromosomes; the category admits them, the name does not."""
+    if biotype in TRANSLATED_BIOTYPES:
         return True
-    return biotype not in DROP_BIOTYPES and is_named(name)
+    if biotype in DROP_BIOTYPES:
+        return False
+    return is_named(name)
 
 
 # Biotypes dropped from the transcribed set. These are the broken copies:
@@ -365,6 +390,93 @@ def read_gtf(path, evidence_filter=True):
     return genes, unevidenced
 
 
+def read_trna(path):
+    """The nuclear tRNA genes, which the main annotation does not carry.
+
+    GENCODE ships them separately because they are found by a different
+    predictor. Their kind is written as the amino acid they carry -
+    Trp_tRNA, Pro_tRNA - and a broken copy is written Pseudo_tRNA, which is
+    the same distinction the evidence rule makes everywhere else. Their name
+    in the file is a bare number, so the name is built from the kind."""
+    genes = {}
+    with opener(path) as fh:
+        for line in fh:
+            if line.startswith("#"):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 9 or f[0] not in CHROM_NAMES or f[2] != "tRNA":
+                continue
+            a = parse_attrs(f[8])
+            kind = a.get("gene_type", "tRNA")
+            if kind.startswith("Pseudo"):
+                continue
+            gid = "tRNA_" + a.get("gene_id", f[3])
+            acid = kind.split("_")[0]
+            genes[gid] = {
+                "id": gid,
+                "name": f"tRNA-{acid}",
+                "biotype": "tRNA",
+                "strand": f[6],
+                "start": int(f[3]) - 1,
+                "end": int(f[4]),
+            }
+    return genes
+
+
+def read_transcribed_enhancers(path):
+    """Enhancers that were caught in the act of being transcribed.
+
+    This is not a catalogue of candidates found by their chemical marks. It
+    is the set of places where transcription starting in both directions was
+    actually measured, which is what identifies an active enhancer. So every
+    entry here is a transcribed sequence by observation, and it enters the
+    hierarchy for the same reason a gene does: something copies it. What the
+    short RNA does after it is made is a separate question, recorded as a
+    type note and not decided here."""
+    genes = {}
+    with opener(path) as fh:
+        for line in fh:
+            if line.startswith(("#", "track", "browser")):
+                continue
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 3 or f[0] not in CHROM_NAMES:
+                continue
+            s, e = int(f[1]), int(f[2])
+            gid = f"ENH_{s}_{e}"
+            genes[gid] = {
+                "id": gid,
+                "name": f"enhancer {s:,}",
+                "biotype": "transcribed_enhancer",
+                "strand": ".",
+                "start": s,
+                "end": e,
+                "samples": f[4] if len(f) > 4 else None,
+            }
+    return genes
+
+
+def complete_single_exon(genes):
+    """Give a single-exon gene the fields the builder expects of a gene.
+
+    A tRNA and a transcribed enhancer have no exon table of their own: the
+    whole element is one piece. They still need the same shape as every
+    other segment so the rest of the builder does not have to know the
+    difference."""
+    for g in genes.values():
+        g["raw_exons"] = [(g["start"], g["end"])]
+        g["exons"] = [(g["start"], g["end"])]
+        g["cds"] = []
+        g["n_exons"] = 1
+        g["introns"] = {}
+        if g["strand"] == "-":
+            g["span"] = (g["start"], min(CHR7_LENGTH, g["end"] + PROMOTER_PAD))
+        elif g["strand"] == "+":
+            g["span"] = (max(0, g["start"] - PROMOTER_PAD), g["end"])
+        else:
+            g["span"] = (g["start"], g["end"])
+    return genes
+
+
 def read_cytoband(path):
     """chr7 bands -> region / band / subband tree, from names like p22.3."""
     rows = []
@@ -564,6 +676,28 @@ INLINE_TYPE_NOTES = False
 FLAT_CONTENT = False
 
 TYPE_NOTES = {
+    'transcribed_enhancer':
+        "A stretch that raises the rate at which some segment is copied, and "
+        "that is itself copied while it does so. It is here because two-way "
+        "transcription was measured starting inside it, which is the "
+        "observation that says an enhancer is switched on - not a chemical "
+        "mark that says it could be. The RNA made from it is short, carries "
+        "neither of the two tags that protect an RNA, and is taken apart "
+        "within minutes. Whether that RNA does a job before it is taken "
+        "apart is not settled: in the few tens of cases tested by destroying "
+        "the RNA while letting transcription continue, the served segment "
+        "weakened in some and did not in others. The stretch is a transcribed "
+        "region either way. Which segment it serves is not written here, "
+        "because that relation is a graph and this file is a partition of "
+        "the line - see the enhancer_target_graph annotation.",
+    'tRNA':
+        "Carries one amino acid to the machine that builds proteins, and "
+        "reads three bases of the message to know where that amino acid "
+        "goes. Copied by a different machine from the one that copies genes, "
+        "which is why the main annotation does not list these at all and "
+        "they arrive from a file of their own. About seventy bases long. "
+        "Broken copies are marked as such at the source and are not "
+        "admitted, by the same rule applied everywhere else.",
     'unevidenced_transcription':
         "Transcribed sequences that sit inside this subband and were not "
         "given a place in the hierarchy, because there is no evidence that "
@@ -764,9 +898,10 @@ class W:
 def write_vocabulary(w):
     """Declare every tag as a level or a description, with its Hebrew name."""
     try:
-        from labels_he import LEVELS, DESCRIPTIONS, ELEMENTS
+        from labels_he import LEVELS, DESCRIPTIONS, ELEMENTS, VALUES
     except ImportError:            # generator must still run without the labels
         return
+    VALUES_HE = VALUES
     w.open("vocabulary",
            note="Which tags are objects in the hierarchy and which describe the "
                 "object they sit in. A level is an interval of bases and a node "
@@ -795,11 +930,22 @@ def write_vocabulary(w):
         if etype in ELEMENT_NOTES:
             w.leaf("type_note", text=ELEMENT_NOTES[etype], key=etype)
         w.close("element_type")
+    # Kinds of segment that need saying more than their name says. A segment
+    # carries its kind as an attribute; these are the kinds whose meaning a
+    # reader cannot guess, and the note is stated once here rather than on
+    # every one of them.
+    for kind in SEGMENT_KIND_NOTES:
+        w.open("segment_kind", biotype=kind, he=VALUES_HE.get(kind, kind))
+        w.leaf("type_note", text=TYPE_NOTES[kind], key=kind)
+        w.close("segment_kind")
     w.close("vocabulary")
 
 
 # Which type-level notes belong to which tag, so a reader can tell a canned
 # explanation apart from something said about one particular object.
+# Segment kinds whose meaning has to be spelled out once in the vocabulary.
+SEGMENT_KIND_NOTES = ("tRNA", "transcribed_enhancer")
+
 TYPE_NOTE_OF = {
     "unevidenced_transcription": ("unevidenced_transcription",),
     "telomere": ("telomere",),
@@ -1260,6 +1406,16 @@ def main():
                          "blocks by relevance; describe them by counts, as "
                          "before. Smaller file, far fewer nodes, and no "
                          "answer to the question of WHERE inside the intron.")
+    ap.add_argument("--trna", metavar="GTF",
+                    help="the nuclear tRNA genes, which GENCODE ships in a "
+                         "file of their own. Without this the hierarchy has "
+                         "no tRNA at all, because the main annotation has "
+                         "none.")
+    ap.add_argument("--transcribed-enhancers", metavar="BED",
+                    help="enhancers identified by measured two-way "
+                         "transcription rather than by chemical marks. They "
+                         "enter the transcribed set for the same reason a "
+                         "gene does: something copies them.")
     ap.add_argument("--no-evidence-filter", action="store_true",
                     help="admit every transcribed sequence except the "
                          "pseudogenes, as the generator did before the "
@@ -1277,6 +1433,15 @@ def main():
 
     sys.stderr.write("reading annotation...\n")
     genes, unevidenced = read_gtf(args.gtf, not args.no_evidence_filter)
+    for label, path, reader in (
+            ("nuclear tRNA", args.trna, read_trna),
+            ("transcribed enhancers", args.transcribed_enhancers,
+             read_transcribed_enhancers)):
+        if not path:
+            continue
+        extra = complete_single_exon(reader(path))
+        genes.update(extra)
+        sys.stderr.write(f"  {len(extra)} {label}\n")
     band_tree, band_rows = read_cytoband(args.cytoband)
     sys.stderr.write(f"  {len(genes)} segments, {len(band_rows)} bands\n")
 
