@@ -590,36 +590,119 @@ def classify_overlap(region):
     return "+".join(sorted(shapes)) if shapes else "adjacent"
 
 
-def find_clusters(members_by_region, max_gap=200_000, min_members=4):
-    """Partial level. A run of same-prefix related names in close proximity.
+# Kinds whose members are related to each other without their names saying
+# so. A tRNA gene is named after the amino acid it carries, so two tRNA
+# genes side by side share no prefix, yet a run of them is a cluster in
+# exactly the sense meant here. Transcribed enhancers are deliberately not
+# in this set: there are thousands of them, they sit between everything, and
+# making them a kind would both bury the gene clusters and cut every one of
+# them in half.
+CLUSTER_KINDS = {"tRNA"}
 
-    A name-prefix heuristic stands in for the real criteria (shared origin,
-    sequence similarity, shared control), which need alignment data. It finds
-    the textbook clusters - HOXA, TRB, the histone runs - and misses the rest.
-    Anything it misses simply has no cluster node, which is the intended
-    behaviour of a partial level.
+
+def cluster_key(g):
+    """What relates this sequence to its neighbours, or None if nothing
+    visible does."""
+    if g.get("biotype") in CLUSTER_KINDS:
+        return g["biotype"]
+    # TRBV10-1, TRBJ1-1, HOXA13, MIR153-2. The hyphenated form was not read
+    # before, which is why the largest cluster on chromosome 7 - the T-cell
+    # receptor genes, most of whose names carry a hyphen - was never found,
+    # though the docstring claimed it was.
+    m = re.match(r"^([A-Z][A-Z0-9]*?)[0-9]+(?:-[0-9]+)?[A-Z]?$", g["name"])
+    return m.group(1) if m else None
+
+
+def find_clusters(members_by_region, max_gap=200_000, min_members=4):
+    """Partial level. A run of related sequences in close proximity.
+
+    A name-prefix heuristic stands in for the real criteria - shared origin,
+    sequence similarity, shared control - which need alignment data. It finds
+    the textbook clusters and misses the subtler ones. Anything it misses
+    simply has no cluster node, which is the intended behaviour of a partial
+    level.
+
+    A sequence that no key relates to anything does not break a run. It sits
+    inside the cluster and the cluster carries on around it, because a
+    cluster is defined by what its members share and not by having nothing
+    else between them. Breaking the run was what shattered the T-cell
+    receptor cluster into six pieces and hid the HOXA cluster completely.
     """
-    import re
     clusters = []
     flat = sorted(members_by_region, key=lambda g: g["span"])
     run = []
-
-    def prefix(name):
-        m = re.match(r"^([A-Z]+[A-Z0-9]*?)[0-9]+[A-Z]?$", name)
-        return m.group(1) if m else None
-
     for g in flat:
-        p = prefix(g["name"])
-        if run and p and prefix(run[-1]["name"]) == p and \
+        k = cluster_key(g)
+        if run and k and cluster_key(run[-1]) == k and \
                 g["span"][0] - run[-1]["span"][1] < max_gap:
             run.append(g)
-        else:
-            if len(run) >= min_members and prefix(run[0]["name"]):
-                clusters.append((prefix(run[0]["name"]), list(run)))
-            run = [g] if p else []
-    if len(run) >= min_members and prefix(run[0]["name"]):
-        clusters.append((prefix(run[0]["name"]), list(run)))
+            continue
+        if k is None and run:
+            continue                      # unrelated neighbour: step over it
+        if len(run) >= min_members:
+            clusters.append((cluster_key(run[0]), list(run)))
+        run = [g] if k else []
+    if len(run) >= min_members:
+        clusters.append((cluster_key(run[0]), list(run)))
     return clusters
+
+
+# A transcribed sequence that is one piece, not a message spliced from
+# several. Calling its body an exon would say it is part of something
+# assembled, which is exactly what it is not: the whole element is the
+# thing. So the piece carries the name of the thing.
+WHOLE_PIECE_TAG = {
+    "transcribed_enhancer": "transcribed_enhancer",
+    "tRNA": "tRNA",
+}
+
+
+def piece_tag(g):
+    return WHOLE_PIECE_TAG.get(g.get("biotype"), "exon")
+
+
+def emit_with_clusters(w, cur, lo, hi, trs, idxs, exon_lookup):
+    """Emit a span, opening a cluster node wherever a cluster is found.
+
+    The cluster is a partial level: it appears only where a cluster exists,
+    and elsewhere the transcribed regions attach straight to whatever holds
+    them. It has nothing to do with fold domains. That is worth saying,
+    because the search for clusters used to sit inside the loop over fold
+    domains: with no fold-domain track there were no domains, so the loop
+    never ran, so nothing on the chromosome was ever examined for clusters.
+    """
+    mem = [g for t in trs for g in t["members"]]
+    cl = find_clusters(mem)
+    if not cl:
+        return emit_span(w, lo, hi, trs, idxs, exon_lookup)
+    spans = []
+    for cname, gs in cl:
+        ids = {x["id"] for x in gs}
+        holders = [t for t in trs
+                   if any(g["id"] in ids for g in t["members"])]
+        if not holders:
+            continue
+        clo, chi = min(t["start"] for t in holders), max(t["end"]
+                                                         for t in holders)
+        if spans and clo < spans[-1][1]:
+            continue                  # two runs whose spans meet: keep one
+        spans.append((clo, chi, cname, len(gs)))
+    for clo, chi, cname, n in spans:
+        if clo > cur:
+            cur = emit_span(w, cur, clo,
+                            [t for t in trs if cur <= t["start"] < clo],
+                            idxs, exon_lookup)
+        w.open("cluster", id=cname, members=n, start=clo, end=chi,
+               partial_level="true", note=TN("cluster"))
+        # everything that starts inside the cluster's reach belongs inside
+        # it, member or not: the cluster is an interval, and an interval's
+        # children have to tile it
+        cur = emit_span(w, max(cur, clo), chi,
+                        [t for t in trs if clo <= t["start"] < chi],
+                        idxs, exon_lookup)
+        w.close("cluster")
+    return emit_span(w, cur, hi,
+                     [t for t in trs if t["start"] >= cur], idxs, exon_lookup)
 
 
 def assign(items, containers, key=lambda x: x["start"]):
@@ -930,24 +1013,15 @@ def write_vocabulary(w):
         if etype in ELEMENT_NOTES:
             w.leaf("type_note", text=ELEMENT_NOTES[etype], key=etype)
         w.close("element_type")
-    # Kinds of segment that need saying more than their name says. A segment
-    # carries its kind as an attribute; these are the kinds whose meaning a
-    # reader cannot guess, and the note is stated once here rather than on
-    # every one of them.
-    for kind in SEGMENT_KIND_NOTES:
-        w.open("segment_kind", biotype=kind, he=VALUES_HE.get(kind, kind))
-        w.leaf("type_note", text=TYPE_NOTES[kind], key=kind)
-        w.close("segment_kind")
     w.close("vocabulary")
 
 
 # Which type-level notes belong to which tag, so a reader can tell a canned
 # explanation apart from something said about one particular object.
-# Segment kinds whose meaning has to be spelled out once in the vocabulary.
-SEGMENT_KIND_NOTES = ("tRNA", "transcribed_enhancer")
-
 TYPE_NOTE_OF = {
     "unevidenced_transcription": ("unevidenced_transcription",),
+    "transcribed_enhancer": ("transcribed_enhancer",),
+    "tRNA": ("tRNA",),
     "telomere": ("telomere",),
     "centromere": ("centromere",),
     "region": ("region",),
@@ -967,7 +1041,8 @@ TYPE_NOTE_OF = {
 
 LEVEL_ORDER = ["chromosome", "arm", "region", "subband", "tad",
                "cluster", "transcribed_region", "untranscribed_region",
-               "segment", "start_site", "exon", "intron", "exonic_region",
+               "segment", "start_site", "exon", "transcribed_enhancer",
+               "tRNA", "intron", "exonic_region",
                "non_exonic_region", "enhancer", "silencer", "anchor",
                "cpg_island", "conserved_unassigned", "control_region",
                "no_function_region", "telomere", "centromere"]
@@ -1270,16 +1345,21 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                     merged_variants=None if clean else "true",
                     note=None if clean else TN("merged_variant_exon"),
                 )
+                tag = piece_tag(g)
+                if tag != "exon":
+                    # one piece, not a spliced message: the numbering and
+                    # the translation question do not apply to it
+                    attrs = dict(start=s, end=e, length=e - s)
                 # nothing inside -> leaf
                 if not extra:
-                    w.leaf("exon", **attrs)
+                    w.leaf(tag, **attrs)
                 else:
-                    w.open("exon", **attrs)
+                    w.open(tag, **attrs)
                     for label, key in extra:
                         w.leaf("element", type=label,
                                count=idxs[key].count(s, e),
                                note=TN("control_in_exon"))
-                    w.close("exon")
+                    w.close(tag)
             else:
                 ii += 1
                 describe_content(w, "intron", s, e, idxs, number=ii)
@@ -1306,9 +1386,14 @@ def write_transcribed(w, tr, idxs, exon_lookup):
             if len(hits) == 1 and not extra and \
                     hits[0][2] == s and hits[0][3] == e:
                 gg, num, es, ee = hits[0]
-                w.leaf("exon", segment=gg["name"], number=num,
-                       start=s, end=e, length=e - s,
-                       translated=translation_of(gg, es, ee))
+                tag = piece_tag(gg)
+                if tag == "exon":
+                    w.leaf(tag, segment=gg["name"], number=num,
+                           start=s, end=e, length=e - s,
+                           translated=translation_of(gg, es, ee))
+                else:
+                    w.leaf(tag, name=gg["name"], start=s, end=e,
+                           length=e - s)
                 continue
 
             # Otherwise the block is not an exon of anything: it is the union
@@ -1320,9 +1405,13 @@ def write_transcribed(w, tr, idxs, exon_lookup):
                         if len(hits) > 1 else None)
             w.open("contains")
             for gg, num, es, ee in hits:
-                w.leaf("exon", segment=gg["name"], number=num,
-                       exon_start=es, exon_end=ee,
-                       translated=translation_of(gg, es, ee))
+                tag = piece_tag(gg)
+                if tag == "exon":
+                    w.leaf(tag, segment=gg["name"], number=num,
+                           exon_start=es, exon_end=ee,
+                           translated=translation_of(gg, es, ee))
+                else:
+                    w.leaf(tag, name=gg["name"], start=es, end=ee)
             for label, key in extra:
                 w.leaf("element", type=label, count=idxs[key].count(s, e),
                        note=TN("control_in_exon_shared"))
@@ -1624,10 +1713,6 @@ def main():
                             tlo = max(tlo, cur)
                         inside = [t for t in sub_trs
                                   if tlo <= t["start"] < td["end"]]
-                        mem = [g for t in inside for g in t["members"]]
-                        cl = find_clusters(mem)
-                        claimed = {g["id"] for _, gs in cl for g in gs}
-
                         # a region assigned here by its first base may run
                         # past the boundary. Report the extent actually
                         # written, not the boundary from the input file.
@@ -1648,52 +1733,16 @@ def main():
                                    "is the first-base rule showing "
                                    "through; it happens to a few percent "
                                    "of regions." if over else None))
-                        if cl:
-                            # cluster is a partial level: only the
-                            # transcribed regions whose members belong to
-                            # it move inside, and the run they occupy is
-                            # emitted there in coordinate order
-                            for cname, gs in cl:
-                                ids = {x["id"] for x in gs}
-                                part = [t for t in inside
-                                        if any(g["id"] in ids
-                                               for g in t["members"])]
-                                if not part:
-                                    continue
-                                clo = min(t["start"] for t in part)
-                                chi = max(t["end"] for t in part)
-                                if clo > cur:
-                                    cur = emit_span(
-                                        w, cur, clo,
-                                        [t for t in inside
-                                         if cur <= t["start"] < clo
-                                         and not any(g["id"] in claimed
-                                                     for g in t["members"])],
-                                        idxs, exon_lookup)
-                                w.open("cluster", id=cname,
-                                       members=len(gs), start=clo, end=chi,
-                                       partial_level="true",
-                                       note=TN("cluster"))
-                                cur = emit_span(w, max(cur, clo), chi,
-                                                part, idxs, exon_lookup)
-                                w.close("cluster")
-                            rest = [t for t in inside
-                                    if t["start"] >= cur
-                                    and not any(g["id"] in claimed
-                                                for g in t["members"])]
-                            cur = emit_span(w, cur, thi, rest, idxs,
-                                            exon_lookup)
-                        else:
-                            cur = emit_span(w, tlo, thi, inside, idxs,
-                                            exon_lookup)
+                        cur = emit_with_clusters(w, cur, tlo, thi, inside,
+                                                 idxs, exon_lookup)
                         w.close("tad")
 
                     # whatever is left of the subband after the last domain
                     sb_hi = min(sb["end"], content_hi)
                     tail = [t for t in sub_trs if t["start"] >= cur]
                     if cur < sb_hi or tail:
-                        cur = emit_span(w, cur, sb_hi, tail, idxs,
-                                        exon_lookup)
+                        cur = emit_with_clusters(w, cur, cur, sb_hi, tail,
+                                                 idxs, exon_lookup)
                     if cur > sb["end"]:
                         w.leaf("boundary_note", content_end=cur,
                                overrun_bases=cur - sb["end"],
