@@ -477,6 +477,21 @@ def complete_single_exon(genes):
     return genes
 
 
+# Kinds every cell transcribes, whatever else it is doing. The housekeeping
+# list cannot say anything about these: it is built from messenger-RNA
+# measurements and every row in it carries a RefSeq NM_ identifier, which
+# only a protein-coding gene has. But a cell with no transfer RNA cannot
+# build a protein, a cell with no small nucleolar RNA cannot finish a
+# ribosome, and the Y RNAs are present in every cell type looked at. They
+# belong in the same class as a housekeeping gene and are marked with them.
+#
+# miRNA is deliberately not here. It is among the most tissue-specific
+# things in the genome - suppressing particular genes in particular cells is
+# what it is for - so a gene that every cell transcribed would be a miRNA
+# doing nothing.
+ALWAYS_TRANSCRIBED_BIOTYPES = {"tRNA", "snoRNA", "scaRNA", "misc_RNA"}
+
+
 def read_housekeeping(path):
     """Gene names transcribed in every tissue that has been looked at.
 
@@ -1723,16 +1738,26 @@ def main():
 
     housekeeping = read_housekeeping(args.housekeeping) \
         if args.housekeeping else set()
-    if housekeeping:
-        for t in trs:
-            hk = [g["name"] for g in t["members"] if g["name"] in housekeeping]
-            if hk:
-                t["housekeeping"] = hk
-        n = sum(1 for t in trs if t.get("housekeeping"))
-        sys.stderr.write(f"  {n} of them hold a housekeeping gene\n")
-    else:
-        sys.stderr.write("  no housekeeping list given; the arm will hold "
-                         "one stretch with none\n")
+    for t in trs:
+        hk = [g["name"] for g in t["members"]
+              if g["name"] in housekeeping
+              or g["biotype"] in ALWAYS_TRANSCRIBED_BIOTYPES]
+        if hk:
+            t["housekeeping"] = sorted(set(hk))
+    n = sum(1 for t in trs if t.get("housekeeping"))
+    kinds = defaultdict(int)
+    for t in trs:
+        for g in t["members"]:
+            if g["name"] in housekeeping:
+                kinds["housekeeping gene"] += 1
+            elif g["biotype"] in ALWAYS_TRANSCRIBED_BIOTYPES:
+                kinds[g["biotype"]] += 1
+    sys.stderr.write(f"  {n} of them hold something every cell transcribes\n")
+    for k, v in sorted(kinds.items(), key=lambda x: -x[1]):
+        sys.stderr.write(f"    {v:>4} {k}\n")
+    if not housekeeping:
+        sys.stderr.write("  no housekeeping list given, so only the "
+                         "always-transcribed RNA kinds are marked\n")
 
     tads = [{"start": s, "end": e, "name": n} for s, e, n in read_bed(args.tads)] \
         if args.tads else []
