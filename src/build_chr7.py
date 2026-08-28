@@ -414,7 +414,7 @@ def read_trna(path):
             acid = kind.split("_")[0]
             genes[gid] = {
                 "id": gid,
-                "name": f"tRNA-{acid}",
+                "name": acid,
                 "biotype": "tRNA",
                 "strand": f[6],
                 "start": int(f[3]) - 1,
@@ -445,7 +445,7 @@ def read_transcribed_enhancers(path):
             gid = f"ENH_{s}_{e}"
             genes[gid] = {
                 "id": gid,
-                "name": f"enhancer {s:,}",
+                "name": f"{s:,}",
                 "biotype": "transcribed_enhancer",
                 "strand": ".",
                 "start": s,
@@ -468,12 +468,12 @@ def complete_single_exon(genes):
         g["cds"] = []
         g["n_exons"] = 1
         g["introns"] = {}
-        if g["strand"] == "-":
-            g["span"] = (g["start"], min(CHR7_LENGTH, g["end"] + PROMOTER_PAD))
-        elif g["strand"] == "+":
-            g["span"] = (max(0, g["start"] - PROMOTER_PAD), g["end"])
-        else:
-            g["span"] = (g["start"], g["end"])
+        # No upstream pad. A transcribed enhancer has no promoter of its own
+        # to fold in, and a tRNA gene's promoter is inside the gene, not in
+        # front of it - the machine that copies it reads two stretches within
+        # the seventy bases themselves. Padding either would invent a start
+        # site where there is none.
+        g["span"] = (g["start"], g["end"])
     return genes
 
 
@@ -1380,6 +1380,18 @@ def write_transcribed(w, tr, idxs, exon_lookup):
     ex_bases = sum(b - a for a, b in tr["exonic"])
     span = tr["end"] - tr["start"]
     single = len(m) == 1
+
+    if single and piece_tag(m[0]) != "exon":
+        # The area is exactly one thing that is one piece. Name it that
+        # thing. Wrapping it in a segment, and the segment in turn around a
+        # single child of the same extent, would be one interval written
+        # three times.
+        g = m[0]
+        w.leaf(piece_tag(g), name=g["name"], id=g["id"],
+               housekeeping="true" if tr.get("housekeeping") else None,
+               strand=g["strand"] if g["strand"] in "+-" else None,
+               start=tr["start"], end=tr["end"], length=span)
+        return
 
     if single:
         # No point in a wrapper holding one item. The region IS the segment,
